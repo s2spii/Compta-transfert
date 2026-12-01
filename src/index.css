@@ -1,0 +1,234 @@
+/*
+ * Compta-Transfert — jetons de design « cahier de caisse ».
+ *
+ * Direction : la page d'un cahier de caisse tenu au stylo bille bleu. Papier froid (pas de crème),
+ * encre bleu-noir, accent « bleu Bic », et une seule signature visuelle : le trait de marge rouge
+ * (comme un cahier Seyès) à gauche des en-têtes de page et des cartes de registre.
+ * Chiffres : Atkinson Hyperlegible Mono (largeur fixe, 0/O et 1/l distincts) ; texte : Atkinson
+ * Hyperlegible Next, conçue pour la lisibilité. Polices auto-hébergées (aucun CDN, D-12).
+ *
+ * Utiliser UNIQUEMENT les couleurs sémantiques ci-dessous (bg-surface, text-encre, border-trait,
+ * bg-bic, text-negatif…) : elles basculent seules en mode sombre.
+ */
+@import 'tailwindcss';
+@import '@fontsource-variable/atkinson-hyperlegible-next/wght.css';
+@import '@fontsource-variable/atkinson-hyperlegible-mono/wght.css';
+
+:root {
+  color-scheme: light dark;
+
+  --papier: #f3f5f9;
+  --surface: #ffffff;
+  --surface-2: #eceff5;
+  --encre: #172033;
+  --encre-douce: #4b566b;
+  --trait: #d3d9e4;
+  --trait-fort: #a9b3c4;
+
+  --bic: #1d3fae;
+  --bic-survol: #17338f;
+  --bic-clair: #e5ebfb;
+  --sur-bic: #ffffff;
+
+  --marge: #c0303a;
+
+  --negatif: #b3261e;
+  --succes: #1b6e46;
+  --succes-fond: #e2f2e9;
+  --attention: #855000;
+  --attention-fond: #fff0d4;
+  --critique: #b3261e;
+  --critique-fond: #fce8e6;
+
+  --op-wu: #2f6f8f;
+  --op-ria: #5f7a2e;
+  --op-mg: #7d4e8f;
+
+  --ombre-flottante: 0 6px 18px -6px rgb(23 32 51 / 0.35);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --papier: #0f1420;
+    --surface: #171d2b;
+    --surface-2: #202839;
+    --encre: #e8ecf4;
+    --encre-douce: #a7b1c5;
+    --trait: #2d3649;
+    --trait-fort: #46526b;
+
+    --bic: #93abff;
+    --bic-survol: #b3c4ff;
+    --bic-clair: #1f2b4f;
+    --sur-bic: #0f1420;
+
+    --marge: #f0868d;
+
+    --negatif: #ff8f86;
+    --succes: #74d3a0;
+    --succes-fond: #14321f;
+    --attention: #f4bd62;
+    --attention-fond: #39290d;
+    --critique: #ff8f86;
+    --critique-fond: #3d1b1b;
+
+    --op-wu: #78b8d8;
+    --op-ria: #a9c66c;
+    --op-mg: #c99fdc;
+
+    --ombre-flottante: 0 6px 18px -6px rgb(0 0 0 / 0.6);
+  }
+}
+
+@theme inline {
+  --color-papier: var(--papier);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-encre: var(--encre);
+  --color-encre-douce: var(--encre-douce);
+  --color-trait: var(--trait);
+  --color-trait-fort: var(--trait-fort);
+  --color-bic: var(--bic);
+  --color-bic-survol: var(--bic-survol);
+  --color-bic-clair: var(--bic-clair);
+  --color-sur-bic: var(--sur-bic);
+  --color-marge: var(--marge);
+  --color-negatif: var(--negatif);
+  --color-succes: var(--succes);
+  --color-succes-fond: var(--succes-fond);
+  --color-attention: var(--attention);
+  --color-attention-fond: var(--attention-fond);
+  --color-critique: var(--critique);
+  --color-critique-fond: var(--critique-fond);
+  --color-op-wu: var(--op-wu);
+  --color-op-ria: var(--op-ria);
+  --color-op-mg: var(--op-mg);
+  --shadow-flottante: var(--ombre-flottante);
+}
+
+@theme {
+  --font-sans: 'Atkinson Hyperlegible Next Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'Atkinson Hyperlegible Mono Variable', ui-monospace, 'Cascadia Mono', monospace;
+
+  /* Échelle des montants (chiffres en police mono). */
+  --text-montant: 1.0625rem;
+  --text-montant--line-height: 1.4;
+  --text-montant-lg: 1.625rem;
+  --text-montant-lg--line-height: 1.2;
+  --text-montant-xl: 2.5rem;
+  --text-montant-xl--line-height: 1.05;
+
+  --radius-champ: 0.5rem;
+  --radius-bouton: 0.625rem;
+  --radius-carte: 0.875rem;
+
+  --breakpoint-pc: 64rem;
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-rendering: optimizeLegibility;
+    /* Un élément atteint au clavier n'est jamais caché sous l'en-tête collant (3,5 rem)… */
+    scroll-padding-top: 4.5rem;
+    /* … ni, sur mobile, sous la barre de navigation basse. */
+    scroll-padding-bottom: 6rem;
+    /* Retour visuel discret au toucher, aux couleurs de l'application. */
+    -webkit-tap-highlight-color: color-mix(in srgb, var(--bic) 18%, transparent);
+  }
+
+  @media (min-width: 64rem) {
+    html {
+      scroll-padding-bottom: 1rem;
+    }
+  }
+
+  /* Pas de délai ni de zoom au double appui sur les contrôles (saisie rapide au comptoir). */
+  a,
+  button,
+  input,
+  label,
+  select,
+  summary,
+  textarea,
+  [role='button'] {
+    touch-action: manipulation;
+  }
+
+  body {
+    @apply bg-papier font-sans text-encre antialiased;
+    font-size: 1rem;
+    line-height: 1.5;
+    min-height: 100dvh;
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+
+  /* Focus toujours visible au clavier (D-13). */
+  :focus-visible {
+    outline: 3px solid var(--bic);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+
+  ::selection {
+    background: var(--bic-clair);
+  }
+
+  dialog::backdrop {
+    background: rgb(15 20 32 / 0.55);
+  }
+
+  input[type='date'],
+  input[type='time'],
+  input[type='datetime-local'] {
+    min-height: 2.75rem;
+  }
+}
+
+@layer utilities {
+  /* Chiffres tabulaires pour toute valeur numérique alignée. */
+  .chiffres {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums slashed-zero;
+    font-feature-settings: 'tnum' 1, 'zero' 1;
+    letter-spacing: -0.01em;
+  }
+
+  /* Trait de marge rouge, signature du « cahier de caisse ». */
+  .trait-marge {
+    position: relative;
+  }
+  .trait-marge::before {
+    content: '';
+    position: absolute;
+    inset-block: 0.15rem;
+    inset-inline-start: 0;
+    width: 3px;
+    border-radius: 2px;
+    background: var(--marge);
+  }
+
+  .zone-securisee-bas {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

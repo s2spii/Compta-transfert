@@ -1,0 +1,26 @@
+# En-têtes HTTP de l'hébergement statique (Netlify, Cloudflare Pages) — voir docs/DEPLOIEMENT.md.
+# La CSP reprend celle de index.html (balise meta) et ajoute frame-ancestors (sans effet en meta).
+
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Permissions-Policy: camera=(self), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=(), interest-cohort=()
+  X-Frame-Options: DENY
+  Cross-Origin-Opener-Policy: same-origin
+  Strict-Transport-Security: max-age=31536000
+
+# Fichiers à empreinte (nom haché par Vite) : cache d'un an.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Fichiers non hachés : toujours revalider, pour que les mises à jour soient vues.
+/index.html
+  Cache-Control: no-cache
+/sw.js
+  Cache-Control: no-cache
+/manifest.webmanifest
+  Cache-Control: no-cache
+  Content-Type: application/manifest+json
+/offline.html
+  Cache-Control: no-cache

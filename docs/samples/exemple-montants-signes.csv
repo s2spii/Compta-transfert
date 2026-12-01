@@ -1,0 +1,7 @@
+MoneyGram - relevé agent fictif (exemple)
+Période : 30/11/2026
+Date/Time|Reference Number|Transaction Type|Face Amount|Fee|Currency|Consumer Name
+30/11/2026 08:30|80000001|Send|200,00|8,00|EUR|Consumer Example 1
+30/11/2026 09:10|80000002||-150,00|0,00|EUR|Consumer Example 2
+30/11/2026 10:45|80000003|Receive|90,00|0,00|EUR|Consumer Example 3
+30/11/2026 11:20|80000004||-3 500,00|0,00|EUR|Consumer Example 4

@@ -1,0 +1,4 @@
+Date opération;Heure;Opérateur;Opération;Montant (€);Frais;Référence;Bénéficiaire / Expéditeur
+28/11/2026;10:00;Western Union;Envoi;95,00 €;3,90 €;WU-ÉTÉ-01;Hélène Exemple
+28/11/2026;10:30;MoneyGram;Réception;60,00 €;;MG-ÉTÉ-02;François Exemple
+28/11/2026;11:45;RIA;Réception;-40,00 €;;RIA-ÉTÉ-03;Zoé Exemple

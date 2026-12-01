@@ -1,0 +1,5 @@
+Date	Order Number	PIN	Type	Amount	Fee	Currency	Customer
+2026-11-29 09:15	ORD-1001	5001	Send	250.00	7.00	EUR	Customer Example 1
+2026-11-29 09:20	ORD-1002	5002	Payout	75.00	0.00	EUR	Customer Example 2
+2026-11-29 09:24	ORD-1003	5003	Send	250.00	7.00	EUR	Customer Example 3
+Total			3	575.00	14.00		
