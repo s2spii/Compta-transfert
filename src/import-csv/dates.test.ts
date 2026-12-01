@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatDateLisible, parserDateImport, parserHeure, suggererFormatDate } from './dates';
+import { formatDateLisible, formatsDateAmbigus, parserDateImport, parserHeure, suggererFormatDate } from './dates';
 
 const local = (iso: Date | null) => (iso ? `${iso.getFullYear()}-${iso.getMonth() + 1}-${iso.getDate()} ${iso.getHours()}:${iso.getMinutes()}:${iso.getSeconds()}` : null);
 
@@ -61,6 +61,25 @@ describe('suggererFormatDate', () => {
   it('renvoie null si rien ne convient', () => {
     expect(suggererFormatDate(['n’importe quoi'])).toBeNull();
     expect(suggererFormatDate([])).toBeNull();
+  });
+});
+
+describe('formatsDateAmbigus (revue #18)', () => {
+  it('repère des dates lisibles en jour/mois ET en mois/jour, avec des lectures différentes', () => {
+    expect(formatsDateAmbigus(['03/04/2026 10:00', '05/06/2026 11:30'])).toEqual({
+      jourMois: 'dd/MM/yyyy HH:mm',
+      moisJour: 'MM/dd/yyyy HH:mm',
+      exemple: '03/04/2026 10:00',
+    });
+    expect(formatsDateAmbigus(['03/04/2026', '', '12/11/2026'])).toMatchObject({ jourMois: 'dd/MM/yyyy', moisJour: 'MM/dd/yyyy' });
+  });
+
+  it('n’est pas ambigu dès qu’une valeur a un jour supérieur à 12, ou si les deux lectures coïncident', () => {
+    expect(formatsDateAmbigus(['03/04/2026', '25/04/2026'])).toBeNull();
+    expect(formatsDateAmbigus(['04/13/2026', '03/04/2026'])).toBeNull();
+    expect(formatsDateAmbigus(['04/04/2026', '11/11/2026'])).toBeNull();
+    expect(formatsDateAmbigus(['2026-04-03', '2026-05-06'])).toBeNull();
+    expect(formatsDateAmbigus([])).toBeNull();
   });
 });
 

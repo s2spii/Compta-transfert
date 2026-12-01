@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parametresParDefaut } from '@/domaine/parametres';
 import { fabriquerOperation } from '@/test/fabriques';
 import { analyserLignes, joursDesLignes, preparerLignes, type OptionsEvaluation } from './analyse';
-import type { TableauCsv } from './lecture/parseur';
+import { analyserCsv, type TableauCsv } from './lecture/parseur';
 import { indicesPourConfiguration } from './mapping';
 import type { ConfigurationImport } from './types';
 
@@ -26,6 +26,7 @@ function tableau(lignes: string[][]): TableauCsv {
     nombreColonnes: 4,
     numeroEntete: 1,
     lignesVidesIgnorees: 0,
+    erreurs: [],
     avertissements: [],
     lignes: lignes.map((cellules, i) => ({ numero: i + 2, cellules })),
   };
@@ -60,6 +61,35 @@ describe('preparerLignes', () => {
     });
     expect(lignes[0]).toMatchObject({ numero: 2, convertie: { type: 'RECEPTION', montantCentimes: 5_000, operateur: 'WU' }, corrigee: true });
     expect(joursDesLignes(lignes)).toEqual(['2026-11-30']);
+  });
+
+  it('déduit le séparateur décimal de toute la colonne (revue #4)', async () => {
+    const lignes = await preparerLignes(
+      tableau([
+        ['30/11/2026 10:00', 'Envoi', '250.00', 'A1'],
+        ['30/11/2026 10:05', 'Envoi', '1,500', 'A2'],
+        ['30/11/2026 10:10', 'Envoi', '1.5', 'A3'],
+      ]),
+      configuration,
+      indices,
+    );
+    // Le point est décimal dans cette colonne : « 1,500 » = 1 500 € (et non 1,50 €).
+    expect(lignes.map((l) => l.convertie.montantCentimes)).toEqual([25_000, 150_000, 150]);
+  });
+
+  it('met en erreur les montants ambigus d’une colonne sans indice, avec une correction (revue #4)', async () => {
+    const analyse = await analyserLignes(
+      tableau([
+        ['30/11/2026 10:00', 'Envoi', '1,500', 'A1'],
+        ['30/11/2026 10:05', 'Envoi', '150', 'A2'],
+      ]),
+      configuration,
+      indices,
+      evaluation(),
+    );
+    expect(analyse.lignes.map((l) => l.statut)).toEqual(['erreur', 'ok']);
+    expect(analyse.lignes[0]?.problemes[0]?.code).toBe('montant_valide');
+    expect(analyse.lignes[0]?.problemes[0]?.correction?.libelle).toMatch(/Précisez le séparateur décimal du profil/);
   });
 
   it('une correction efface l’erreur de conversion du champ corrigé', async () => {
@@ -111,10 +141,33 @@ describe('analyserLignes', () => {
       ['30/11/2026 10:00', 'Envoi', '150,00', 'A1'],
       ['30/11/2026 10:00', 'Envoi', '150,00', 'A1'],
     ]);
-    const analyse = await analyserLignes(t, configuration, indices, evaluation({ forcerDoublons: new Set([3]) }));
+    const analyse = await analyserLignes(t, configuration, indices, evaluation({ forcerLignes: new Set([3]) }));
     expect(analyse.lignes[1]).toMatchObject({ statut: 'avertissement', aImporter: true, forcee: true });
     expect(analyse.lignes[1]?.problemes.at(-1)?.message).toMatch(/importée quand même à votre demande/);
     expect(analyse.resume).toMatchObject({ aImporter: 2, doublons: 0, forcees: 1 });
+  });
+
+  it('une transaction annulée est ignorée par défaut, et importée si l’utilisateur la force (revue #6)', async () => {
+    const t: TableauCsv = {
+      ...tableau([]),
+      entetes: ['Date', 'Type', 'Montant', 'MTCN', 'Statut'],
+      nombreColonnes: 5,
+      lignes: [
+        { numero: 2, cellules: ['30/11/2026 10:00', 'Envoi', '150,00', 'A1', 'Payé'] },
+        { numero: 3, cellules: ['30/11/2026 10:30', 'Envoi', '80,00', 'A2', 'Annulé'] },
+      ],
+    };
+    const avecStatut = { ...indices, statut: 4 };
+    const analyse = await analyserLignes(t, configuration, avecStatut, evaluation());
+    expect(analyse.lignes.map((l) => [l.statut, l.aImporter])).toEqual([
+      ['ok', true],
+      ['ignoree', false],
+    ]);
+    expect(analyse.lignes[1]?.problemes[0]?.code).toBe('transaction_annulee');
+
+    const forcee = await analyserLignes(t, configuration, avecStatut, evaluation({ forcerLignes: new Set([3]) }));
+    expect(forcee.lignes[1]).toMatchObject({ statut: 'avertissement', aImporter: true, forcee: true });
+    expect(forcee.lignes[1]?.problemes[0]?.message).toMatch(/importée quand même à votre demande/);
   });
 
   it('un doublon probable est importé (en brouillon) avec un avertissement', async () => {
@@ -144,6 +197,16 @@ describe('analyserLignes', () => {
       'Aucun type d’opération : choisissez sa colonne, une valeur par défaut, ou « montant négatif = réception ».',
       'Aucun opérateur : choisissez-en un pour tout le fichier, ou la colonne qui l’indique.',
     ]);
+  });
+
+  it('un guillemet non refermé bloque l’import et la ligne fautive est en erreur (revue #2)', async () => {
+    const texte = 'Date;Type;Montant;MTCN\n30/11/2026 10:00;Envoi;100,00;"A1\n30/11/2026 11:00;Envoi;200,00;A2\n30/11/2026 12:00;Envoi;300,00;A3\n';
+    const lu = await analyserCsv(texte, { separateur: ';' });
+    const analyse = await analyserLignes(lu, configuration, indices, evaluation());
+    expect(analyse.problemesGeneraux).toEqual([expect.stringMatching(/^Guillemet non refermé à la ligne 2 du fichier/)]);
+    expect(analyse.lignes).toHaveLength(1);
+    expect(analyse.lignes[0]).toMatchObject({ statut: 'erreur', aImporter: false });
+    expect(analyse.lignes[0]?.problemes.map((p) => p.code)).toContain('saut_de_ligne');
   });
 
   it('tient 10 000 lignes en rendant la main', async () => {

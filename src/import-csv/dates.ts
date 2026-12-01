@@ -103,6 +103,40 @@ export function suggererFormatDate(valeurs: readonly string[], reference: Date =
   return FORMATS_DATE_COURANTS.find((format) => nonVides.every((v) => essayer(v, format, reference) !== null)) ?? null;
 }
 
+/** Formats concurrents d'une colonne de dates ambiguë (revue #18). */
+export interface AmbiguiteDate {
+  /** Format jour avant mois (« dd/MM/yyyy… »). */
+  jourMois: string;
+  /** Même format, mois avant jour (« MM/dd/yyyy… »). */
+  moisJour: string;
+  /** Première valeur qui se lit différemment selon le format. */
+  exemple: string;
+}
+
+const echangerJourMois = (format: string) => format.replace(/dd|MM/g, (jeton) => (jeton === 'dd' ? 'MM' : 'dd'));
+
+/**
+ * Dates lisibles AUSSI BIEN en jour/mois qu'en mois/jour, avec au moins une lecture différente
+ * (« 03/04/2026 » : 3 avril ou 4 mars). Il ne faut alors pas deviner : l'utilisateur choisit.
+ * `null` dès qu'une valeur tranche (jour > 12), ou si le format commence par l'année (« 2026-04-03 »).
+ */
+export function formatsDateAmbigus(valeurs: readonly string[], reference: Date = new Date()): AmbiguiteDate | null {
+  const nonVides = valeurs.map((v) => v.trim()).filter(Boolean);
+  const format = suggererFormatDate(nonVides, reference);
+  if (!format || format.startsWith('y') || !format.includes('dd') || !format.includes('MM')) return null;
+  const autre = echangerJourMois(format);
+  let exemple: string | null = null;
+  for (const valeur of nonVides) {
+    const a = essayer(valeur, format, reference);
+    const b = essayer(valeur, autre, reference);
+    if (!a || !b) return null;
+    if (exemple === null && a.getTime() !== b.getTime()) exemple = valeur;
+  }
+  if (exemple === null) return null;
+  const jourDabord = format.indexOf('dd') < format.indexOf('MM');
+  return { jourMois: jourDabord ? format : autre, moisJour: jourDabord ? autre : format, exemple };
+}
+
 const JETONS: Record<string, string> = {
   yyyy: 'aaaa',
   yy: 'aa',

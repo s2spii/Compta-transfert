@@ -104,6 +104,8 @@ export const schemaOperationBase = schemaMetaEnregistrement.extend({
   commentaire: texteOptionnel(LONGUEUR_MAX.commentaire),
   importId: schemaIdentifiant.optional(),
   ligneImport: z.int().positive().optional(),
+  /** D-17 : doublon potentiel de cette opération (facultatif, compatible avec les sauvegardes v1). */
+  doublonPotentielDe: schemaIdentifiant.optional(),
   empreinte: z.string(),
   refNormalisee: z.string(),
 });

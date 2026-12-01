@@ -11,11 +11,16 @@
 import { formaterDateHeure, formaterJour, jourLocal } from '@/domaine/dates';
 import { formaterMontant } from '@/domaine/montants';
 import { LONGUEUR_MAX } from '@/domaine/schemas';
+import type { ChampImport } from '@/domaine/types';
+import { MARQUE_MONTANT_AMBIGU } from '../conversion';
+import { normaliserCle } from '../mapping';
 import type { ContexteValidation, LigneATraiter, NiveauProbleme, ProblemeLigne } from '../types';
 
 export const CODES_REGLES = [
   'ligne_vide',
   'ligne_total',
+  'transaction_annulee',
+  'saut_de_ligne',
   'date_valide',
   'date_future',
   'montant_valide',
@@ -43,6 +48,8 @@ export interface RegleValidation {
   /** Faux pour les règles indispensables à une opération valide (toujours actives). */
   desactivable: boolean;
   activeParDefaut: boolean;
+  /** Risque à afficher quand l'utilisateur désactive la règle (règles de sûreté désactivables). */
+  avertissementDesactivation?: string;
   verifier: (ligne: LigneATraiter, contexte: ContexteValidation) => ProblemeLigne | readonly ProblemeLigne[] | null;
 }
 
@@ -98,6 +105,35 @@ function inverserJourMois(iso: string, maintenant: Date): string | null {
 
 const ALTEREE_PAR_TABLEUR = /^\d+([.,]\d+)?E\+?\d+$/i;
 
+/** Noms des cellules dans les messages (tous les champs sauf le commentaire). */
+const NOMS_CELLULES: Readonly<Record<Exclude<ChampImport, 'commentaire'>, string>> = {
+  dateHeure: 'date et heure',
+  date: 'date',
+  heure: 'heure',
+  operateur: 'opérateur',
+  type: 'type',
+  montant: 'montant',
+  devise: 'devise',
+  frais: 'frais',
+  commission: 'commission',
+  reference: 'référence',
+  mtcn: 'MTCN',
+  client: 'client',
+  statut: 'statut',
+};
+
+/** Début d'une cellule de total : « Total », « TOTAL WU », « Sous-total », « Totaux ». */
+const TOTAL = /^(sous[\s-]?)?tot(al|aux)\b/i;
+
+/**
+ * Mots d'une transaction qui n'a pas eu lieu ou a été défaite (sans accents, minuscules) : annulée,
+ * remboursée, refusée, rejetée, échouée, expirée… « Reversement » (versement) n'en fait pas partie.
+ */
+const ANNULATION = /\b(annul|cancel|refund|rembours|refus|rejet|reject|void|reversal|reversed|extourn|echec|echou|fail|declin|expir)/;
+
+/** Correction d'un montant ambigu (« 1,500 ») : le séparateur décimal ne se devine pas (revue #4). */
+const CORRECTION_SEPARATEUR_DECIMAL = 'Précisez le séparateur décimal du profil (étape « Colonnes » : virgule ou point).';
+
 const LONGUEURS: readonly { champ: 'reference' | 'mtcn' | 'client' | 'commentaire'; libelle: string; max: number }[] = [
   { champ: 'reference', libelle: 'Référence', max: LONGUEUR_MAX.reference },
   { champ: 'mtcn', libelle: 'MTCN', max: LONGUEUR_MAX.reference },
@@ -116,12 +152,56 @@ export const REGLES: readonly RegleValidation[] = [
   }),
   regle({
     code: 'ligne_total',
-    libelle: 'Ignorer les lignes de total ou de sous-total (sans date)',
+    libelle: 'Ignorer les lignes de total ou de sous-total',
     niveau: 'avertissement',
-    constater: (l) =>
-      l.convertie.dateHeure === undefined && l.cellules.some((c) => /^(sous[\s-]?)?tot(al|aux)\b/i.test(c.trim()))
-        ? { message: 'Ligne de total ignorée', ignorer: true }
-        : null,
+    // Revue #11 : une ligne n'est un total que si sa date est vide (sans aucun chiffre) et qu'une
+    // cellule annonce un total, ou si sa PREMIÈRE cellule commence par « Total »/« Sous-total » (hors
+    // colonne de texte libre : un client « Total Energies » reste une vraie opération).
+    constater: (l) => {
+      const celluleDate = l.valeursLues.dateHeure ?? l.valeursLues.date ?? '';
+      const dateVide = l.convertie.dateHeure === undefined && !/\d/.test(celluleDate);
+      const premiere = (l.cellules[0] ?? '').trim();
+      const texteLibre = [l.valeursLues.client, l.valeursLues.commentaire, l.valeursLues.reference, l.valeursLues.mtcn].includes(premiere);
+      const total = (TOTAL.test(premiere) && !texteLibre) || (dateVide && l.cellules.some((c) => TOTAL.test(c.trim())));
+      return total ? { message: 'Ligne de total ignorée', ignorer: true } : null;
+    },
+  }),
+  regle({
+    code: 'transaction_annulee',
+    libelle: 'Ignorer les transactions annulées, remboursées ou refusées (colonne statut ou type)',
+    niveau: 'avertissement',
+    constater: (l) => {
+      for (const champ of ['statut', 'type'] as const) {
+        const valeur = l.valeursLues[champ];
+        if (valeur !== undefined && ANNULATION.test(normaliserCle(valeur))) {
+          return {
+            message: `Transaction annulée, remboursée ou refusée (« ${valeur} ») : ignorée, elle ne compte pas.`,
+            ignorer: true,
+            correction: { libelle: 'Si elle a bien eu lieu, cochez « Importer quand même ».' },
+          };
+        }
+      }
+      return null;
+    },
+  }),
+  regle({
+    code: 'saut_de_ligne',
+    libelle: 'Aucun saut de ligne dans les cellules utiles (date, montant, type, opérateur, client…)',
+    niveau: 'erreur',
+    desactivable: false,
+    // Revue #2 : un saut de ligne dans une cellule utile trahit un guillemet mal placé qui a avalé
+    // des lignes du fichier. Seul le commentaire peut légitimement tenir sur plusieurs lignes.
+    constater: (l) => {
+      const constats: Constat[] = [];
+      for (const [champ, valeur] of Object.entries(l.valeursLues) as [keyof typeof NOMS_CELLULES | 'commentaire', string][]) {
+        if (champ === 'commentaire' || !/[\r\n]/.test(valeur)) continue;
+        constats.push({
+          message: `Saut de ligne dans la cellule « ${NOMS_CELLULES[champ]} » : un guillemet est sans doute mal placé et des lignes du fichier ont pu être avalées.`,
+          correction: { libelle: 'Corrigez les guillemets du fichier, puis déposez-le à nouveau.' },
+        });
+      }
+      return constats.length > 0 ? constats : null;
+    },
   }),
   regle({
     code: 'date_valide',
@@ -164,7 +244,11 @@ export const REGLES: readonly RegleValidation[] = [
         ? {
             message: l.erreurs.montantCentimes,
             champ: 'montantCentimes',
-            correction: { libelle: 'Vérifiez la colonne du montant et le séparateur décimal (étape « Colonnes »).' },
+            correction: {
+              libelle: l.erreurs.montantCentimes.includes(MARQUE_MONTANT_AMBIGU)
+                ? CORRECTION_SEPARATEUR_DECIMAL
+                : 'Vérifiez la colonne du montant et le séparateur décimal (étape « Colonnes »).',
+            },
           }
         : null,
   }),
@@ -263,7 +347,9 @@ export const REGLES: readonly RegleValidation[] = [
         const nom = champ === 'fraisCentimes' ? 'Frais' : 'Commission';
         const erreur = l.erreurs[champ];
         const valeur = l.convertie[champ];
-        if (erreur) constats.push({ message: erreur, champ });
+        if (erreur) {
+          constats.push({ message: erreur, champ, ...(erreur.includes(MARQUE_MONTANT_AMBIGU) ? { correction: { libelle: CORRECTION_SEPARATEUR_DECIMAL } } : {}) });
+        }
         else if (valeur !== undefined && valeur < 0) {
           constats.push({
             message: `${nom} négati${champ === 'fraisCentimes' ? 'fs' : 've'} : ${formaterMontant(valeur)}`,
@@ -322,12 +408,20 @@ export const REGLES: readonly RegleValidation[] = [
   }),
   regle({
     code: 'colonnes_incoherentes',
-    libelle: 'Signaler les lignes dont le nombre de cellules diffère de l’en-tête',
-    niveau: 'avertissement',
-    constater: (l) =>
-      l.nombreColonnesAttendu > 0 && l.cellules.length !== l.nombreColonnesAttendu
-        ? { message: `La ligne compte ${l.cellules.length} cellules au lieu de ${l.nombreColonnesAttendu} : vérifiez le séparateur ou les guillemets.` }
-        : null,
+    libelle: 'Refuser les lignes dont le nombre de cellules diffère de l’en-tête',
+    // Revue #3 : une cellule en trop ou en moins DÉCALE les valeurs (« 150,50 » coupé par un
+    // séparateur virgule devient 150 € de montant et 50 € de frais) : erreur, pas avertissement.
+    niveau: 'erreur',
+    avertissementDesactivation:
+      'Règle désactivée : les lignes au nombre de cellules incohérent seront importées, avec des valeurs peut-être décalées (montant, frais, référence…). Vérifiez chacune.',
+    constater: (l) => {
+      const attendu = l.nombreColonnesAttendu;
+      const n = l.cellules.length;
+      if (attendu <= 0 || n === attendu) return null;
+      // Cellules vides en trop à la fin (séparateur final) : rien n'est décalé.
+      if (n > attendu && l.cellules.slice(attendu).every((c) => c.trim() === '')) return null;
+      return { message: `La ligne compte ${n} cellules au lieu de ${attendu} : les valeurs risquent d’être décalées. Vérifiez le séparateur ou les guillemets.` };
+    },
   }),
   regle({
     code: 'reference_alteree',

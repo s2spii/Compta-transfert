@@ -48,8 +48,9 @@ function deduireSeparateurDecimal(texte: string): ',' | '.' | null {
   if (virgules > 1) return null; // « 1,234,567 » : virgules de milliers
   if (points > 1) return null; // « 1.234.567 » : points de milliers
   if (points === 1) {
-    // « 1.234 » (1 à 3 chiffres, point, 3 chiffres) : milliers à la française.
-    return /^\d{1,3}\.\d{3}$/.test(texte) ? null : '.';
+    // « 1.234 » (1 à 3 chiffres sans zéro en tête, point, 3 chiffres) : milliers à la française.
+    // « 0.500 » n'est jamais un groupe de milliers : c'est 0,50.
+    return /^[1-9]\d{0,2}\.\d{3}$/.test(texte) ? null : '.';
   }
   return null;
 }
@@ -61,7 +62,8 @@ function nettoyerPartieEntiere(partie: string, separateurMilliers: string): stri
   if (groupes.some((g) => !/^\d+$/.test(g))) return null;
   if (groupes.length > 1) {
     const [premier, ...suivants] = groupes;
-    if (!premier || premier.length > 3 || suivants.some((g) => g.length !== 3)) return null;
+    // Premier groupe de 1 à 3 chiffres sans zéro en tête (« 0.500 » ou « 01.500 » ne sont pas des milliers).
+    if (!premier || !/^[1-9]\d{0,2}$/.test(premier) || suivants.some((g) => g.length !== 3)) return null;
   }
   return groupes.join('');
 }
@@ -70,7 +72,7 @@ function nettoyerPartieEntiere(partie: string, separateurMilliers: string): stri
  * Convertit un texte saisi ou importé en centimes entiers.
  *
  * Accepte : « 1 234,56 », « 1234.5 », « 1.234,56 », « 1,234.56 », « -12 », « −12 », « +12 »,
- * « 12 € », « €12 », « 12 EUR », « (12,00) » (négatif comptable), espaces insécables et
+ * « 12 € », « €12 », « 12 EUR », « (12,00) » (négatif comptable ; « (-12) » est refusé), espaces insécables et
  * apostrophes comme séparateurs de milliers. Plus de deux décimales : arrondi au centime le plus
  * proche, demi en s'éloignant de zéro (1,005 → 1,01 ; −1,005 → −1,01).
  */
@@ -79,14 +81,18 @@ export function parserMontant(texte: string, options: OptionsParserMontant = {})
   if (s === '') return echec('Montant vide');
 
   let negatif = false;
+  let entreParentheses = false;
   if (s.startsWith('(') && s.endsWith(')')) {
     negatif = true;
+    entreParentheses = true;
     s = s.slice(1, -1).trim();
   }
   s = s.replace(DEVISE_EN_TETE, '').replace(DEVISE_EN_QUEUE, '').trim();
   const signe = s.charAt(0);
   if (signe === '-' || signe === '\u2212' || signe === '+') {
-    if (signe !== '+') negatif = !negatif;
+    // Convention comptable : « (12) » = −12. « (-12) » ou « (+12) » sont contradictoires.
+    if (entreParentheses) return echec(`Montant invalide : « ${texte.trim()} » (signe entre parenthèses)`);
+    if (signe !== '+') negatif = true;
     s = s.slice(1).trim();
   }
   s = s.replace(DEVISE_EN_TETE, '').replace(DEVISE_EN_QUEUE, '').trim();

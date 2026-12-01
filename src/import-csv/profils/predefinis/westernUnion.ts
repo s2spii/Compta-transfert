@@ -29,7 +29,7 @@ const profil: DefinitionProfilPredefini = {
   },
   formatDate: 'dd/MM/yyyy|yyyy-MM-dd',
   separateurDecimal: 'auto',
-  valeursType: { ENVOI: ['Send', 'Sent', 'Send Money', 'Envoi'], RECEPTION: ['Pay', 'Paid', 'Receive', 'Paiement', 'Réception'] },
+  valeursType: { ENVOI: ['Send', 'Sent', 'Send Money', 'Envoi'], RECEPTION: ['Pay', 'Receive', 'Paiement', 'Réception'] },
   typeSelonSigne: false,
   valeursParDefaut: { devise: 'EUR' },
   version: 1,

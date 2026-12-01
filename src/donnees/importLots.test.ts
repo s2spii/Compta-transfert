@@ -6,6 +6,7 @@ import { db, viderBase } from './db';
 import { ErreurEtatInvalide, ErreurJourneeCloturee } from './erreurs';
 import {
   annulerLot,
+  apercuValidationLot,
   creerOperationsEnLot,
   listerLots,
   obtenirLot,
@@ -13,7 +14,7 @@ import {
   validerLot,
 } from './importLots';
 import { cloturerJournee } from './journees';
-import { listerOperations, supprimerOperation } from './operations';
+import { creerOperation, listerOperations, supprimerOperation } from './operations';
 
 const rapport: RapportImport = {
   total: 3,
@@ -96,5 +97,113 @@ describe('lots d’import', () => {
     await validerLot(lot.id);
     await cloturerJournee('2026-11-29');
     await expect(annulerLot(lot.id)).rejects.toBeInstanceOf(ErreurJourneeCloturee);
+  });
+});
+
+describe('doublons probables et validation du lot (revue #1, D-17)', () => {
+  const rapportDe = (n: number): RapportImport => ({
+    total: n,
+    importees: n,
+    ignorees: 0,
+    erreurs: 0,
+    doublons: 0,
+    lignes: Array.from({ length: n }, (_, i) => ({ numero: i + 2, statut: 'importee' as const, messages: [] })),
+  });
+  const lot = (n: number, empreinte = 'c') => ({ ...descriptionLot, empreinteFichier: empreinte.repeat(64), rapport: rapportDe(n) });
+  const envoi = (dateHeure: string, montantCentimes: number, ligneImport: number): SaisieOperation => ({ dateHeure, operateur: 'WU', type: 'ENVOI', montantCentimes, ligneImport });
+
+  it('marque à l’import les doublons probables (opération existante ou autre ligne du lot)', async () => {
+    const existante = await creerOperation({ dateHeure: '2026-11-29T10:00:00.000Z', operateur: 'WU', type: 'ENVOI', montantCentimes: 5_000 });
+    const { operations } = await creerOperationsEnLot(lot(3), [
+      { ...envoi('2026-11-29T10:03:00.000Z', 5_000, 2), doublonPotentiel: { operationId: existante.id } },
+      envoi('2026-11-29T11:00:00.000Z', 7_000, 3),
+      { ...envoi('2026-11-29T11:04:00.000Z', 7_000, 4), doublonPotentiel: { ligne: 3 } },
+    ]);
+    expect(operations.map((o) => o.doublonPotentielDe)).toEqual([existante.id, undefined, operations[1]!.id]);
+    expect((await db.operations.get(operations[2]!.id))?.doublonPotentielDe).toBe(operations[1]!.id);
+  });
+
+  it('valider le lot laisse les opérations marquées en brouillon et dit pourquoi', async () => {
+    const existante = await creerOperation({ dateHeure: '2026-11-29T10:00:00.000Z', operateur: 'WU', type: 'ENVOI', montantCentimes: 5_000 });
+    const { lot: l, operations } = await creerOperationsEnLot(lot(2), [
+      { ...envoi('2026-11-29T10:03:00.000Z', 5_000, 2), doublonPotentiel: { operationId: existante.id } },
+      envoi('2026-11-29T12:00:00.000Z', 9_000, 3),
+    ]);
+
+    const apercu = await apercuValidationLot(l.id);
+    expect(apercu.aValider.map((o) => o.id)).toEqual([operations[1]!.id]);
+    expect(apercu.enAttente.map((e) => [e.operation.id, e.doublons.map((d) => d.id)])).toEqual([[operations[0]!.id, [existante.id]]]);
+    expect(apercu.enAttente[0]?.motif.replace(/[\u202F\u00A0]/g, ' ')).toBe('Doublon possible de : 29/11/2026 11:00, envoi de 50,00 € (validée)');
+
+    const resultat = await validerLot(l.id);
+    expect(resultat.nombreOperations).toBe(1);
+    expect(resultat.lot.statut).toBe('valide');
+    expect(resultat.enBrouillon.map((e) => e.operation.id)).toEqual([operations[0]!.id]);
+    expect((await db.operations.get(operations[0]!.id))?.statut).toBe('brouillon');
+    expect((await db.operations.get(operations[1]!.id))?.statut).toBe('validee');
+    const audit = await db.audit.where('action').equals('validation_import').first();
+    expect(audit?.resume).toBe('Validation de l’import « wu-novembre.csv » : 1 opération validée, 1 laissée en brouillon (doublon possible)');
+  });
+
+  it('valide aussi les doublons listés quand l’utilisateur l’accepte nommément', async () => {
+    const existante = await creerOperation({ dateHeure: '2026-11-29T10:00:00.000Z', operateur: 'WU', type: 'ENVOI', montantCentimes: 5_000 });
+    const { lot: l, operations } = await creerOperationsEnLot(lot(1), [{ ...envoi('2026-11-29T10:03:00.000Z', 5_000, 2), doublonPotentiel: { operationId: existante.id } }]);
+    const resultat = await validerLot(l.id, { validerAussi: { [operations[0]!.id]: [existante.id] } });
+    expect(resultat).toMatchObject({ nombreOperations: 1, enBrouillon: [] });
+    expect((await db.operations.get(operations[0]!.id))?.statut).toBe('validee');
+  });
+
+  it('une approbation ne couvre pas un AUTRE doublon apparu depuis', async () => {
+    const existante = await creerOperation({ dateHeure: '2026-11-29T10:00:00.000Z', operateur: 'WU', type: 'ENVOI', montantCentimes: 5_000 });
+    const { lot: l, operations } = await creerOperationsEnLot(lot(1), [{ ...envoi('2026-11-29T10:03:00.000Z', 5_000, 2), doublonPotentiel: { operationId: existante.id } }]);
+    const nouvelle = await creerOperation({ dateHeure: '2026-11-29T10:05:00.000Z', operateur: 'WU', type: 'ENVOI', montantCentimes: 5_000 });
+    const resultat = await validerLot(l.id, { validerAussi: { [operations[0]!.id]: [existante.id] } });
+    expect(resultat.nombreOperations).toBe(0);
+    expect(resultat.enBrouillon[0]?.doublons.map((d) => d.id).sort()).toEqual([existante.id, nouvelle.id].sort());
+  });
+
+  it('relance la détection au moment de la validation et marque le nouveau doublon', async () => {
+    const { lot: l, operations } = await creerOperationsEnLot(lot(1), [envoi('2026-11-29T10:00:00.000Z', 5_000, 2)]);
+    // Saisie manuelle de la même opération APRÈS l'import.
+    const saisie = await creerOperation({ dateHeure: '2026-11-29T10:00:00.000Z', operateur: 'WU', type: 'ENVOI', montantCentimes: 5_000 });
+    const resultat = await validerLot(l.id);
+    expect(resultat.nombreOperations).toBe(0);
+    expect(resultat.enBrouillon.map((e) => e.doublons.map((d) => d.id))).toEqual([[saisie.id]]);
+    const apres = await db.operations.get(operations[0]!.id);
+    expect(apres).toMatchObject({ statut: 'brouillon', doublonPotentielDe: saisie.id });
+  });
+
+  it('deux lots du même relevé validés l’un après l’autre : le second ne double pas les balances', async () => {
+    const premier = await creerOperationsEnLot(lot(1, 'd'), [envoi('2026-11-29T10:00:00.000Z', 5_000, 2)]);
+    const second = await creerOperationsEnLot(lot(1, 'e'), [envoi('2026-11-29T10:00:00.000Z', 5_000, 2)]);
+    expect((await validerLot(premier.lot.id)).nombreOperations).toBe(1);
+    const r = await validerLot(second.lot.id);
+    expect(r.nombreOperations).toBe(0);
+    expect(r.enBrouillon[0]?.doublons.map((d) => d.id)).toEqual([premier.operations[0]!.id]);
+  });
+
+  it('un même MTCN qu’une opération validée, même des jours plus tôt, reste en brouillon', async () => {
+    const ancienne = await creerOperation({ dateHeure: '2026-11-02T10:00:00.000Z', operateur: 'WU', type: 'ENVOI', montantCentimes: 5_000, mtcn: '123-456' });
+    const { lot: l } = await creerOperationsEnLot(lot(1), [{ ...envoi('2026-11-29T10:00:00.000Z', 6_000, 2), mtcn: '123456' }]);
+    const r = await validerLot(l.id);
+    expect(r.nombreOperations).toBe(0);
+    expect(r.enBrouillon[0]?.doublons.map((d) => d.id)).toEqual([ancienne.id]);
+  });
+
+  it('deux lignes du même lot marquées l’une contre l’autre : la seconde attend, avec la ligne en cause', async () => {
+    const { lot: l, operations } = await creerOperationsEnLot(lot(2), [
+      envoi('2026-11-29T11:00:00.000Z', 7_000, 2),
+      { ...envoi('2026-11-29T11:04:00.000Z', 7_000, 3), doublonPotentiel: { ligne: 2 } },
+    ]);
+    const apercu = await apercuValidationLot(l.id);
+    expect(apercu.aValider.map((o) => o.id)).toEqual([operations[0]!.id]);
+    expect(apercu.enAttente[0]?.motif.replace(/[\u202f\u00a0]/g, ' ')).toBe('Doublon possible de : 29/11/2026 12:00, envoi de 70,00 € (ligne 2 du même import)');
+  });
+
+  it('une marque devenue caduque (opération d’origine à la corbeille) ne bloque plus', async () => {
+    const existante = await creerOperation({ dateHeure: '2026-11-29T10:00:00.000Z', operateur: 'WU', type: 'ENVOI', montantCentimes: 5_000 });
+    const { lot: l } = await creerOperationsEnLot(lot(1), [{ ...envoi('2026-11-29T10:03:00.000Z', 5_000, 2), doublonPotentiel: { operationId: existante.id } }]);
+    await supprimerOperation(existante.id);
+    expect((await validerLot(l.id)).nombreOperations).toBe(1);
   });
 });

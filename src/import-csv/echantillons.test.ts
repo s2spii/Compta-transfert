@@ -12,7 +12,10 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { viderBase } from '@/donnees/db';
-import { analyserFichier, type FichierSource } from './importeur';
+import { calculerBalances } from '@/domaine/calculs/balances';
+import { listerOperationsValidees } from '@/donnees/operations';
+import { lireParametres } from '@/donnees/parametres';
+import { analyserFichier, importerEnBrouillon, validerImport, type FichierSource } from './importeur';
 import type { StatutLigneAnalyse } from './analyse';
 import type { EncodageReel } from './lecture/encodage';
 import type { Separateur } from './lecture/separateur';
@@ -130,6 +133,33 @@ const CAS: Record<string, Cas> = {
       expect(analyse.resume.doublonsProbables).toBe(1);
     },
   },
+  'exemple-reimport-corrige-v1.csv': {
+    description: 'Relevé tenu à la main sans MTCN, une ligne illisible (première version, voir le test de réimport)',
+    configuration: predefini('predefini-generique-fr'),
+    encodage: 'utf-8',
+    separateur: ';',
+    statuts: [
+      [2, 'ok'],
+      [3, 'ok'],
+      [4, 'erreur'],
+      [5, 'ok'],
+    ],
+    rapport: { total: 4, importees: 3, ignorees: 0, erreurs: 1, doublons: 0 },
+  },
+  'exemple-reimport-corrige-v2.csv': {
+    description: 'Même relevé corrigé : montant rectifié, heure modifiée, ligne ajoutée (seul, sans la v1 en base)',
+    configuration: predefini('predefini-generique-fr'),
+    encodage: 'utf-8',
+    separateur: ';',
+    statuts: [
+      [2, 'ok'],
+      [3, 'ok'],
+      [4, 'ok'],
+      [5, 'ok'],
+      [6, 'ok'],
+    ],
+    rapport: { total: 5, importees: 5, ignorees: 0, erreurs: 0, doublons: 0 },
+  },
   'exemple-montants-signes.csv': {
     description: 'Barre verticale, lignes de titre à ignorer, montants signés (gabarit MoneyGram)',
     configuration: { ...predefini('predefini-moneygram'), lignesAIgnorer: 2 },
@@ -171,6 +201,34 @@ describe('non-régression des échantillons de docs/samples', () => {
       cas.verifier?.(resultat);
     });
   }
+
+  it('réimport du relevé corrigé (v1 validée puis v2) : rien n’est compté deux fois (revue #1)', async () => {
+    const importerEtValider = async (nom: string) => {
+      const source = lire(nom);
+      const r = await analyserFichier(source, predefini('predefini-generique-fr'), { maintenant });
+      const { lot } = await importerEnBrouillon({ fichier: source, empreinte: r.empreinte, profilId: 'predefini-generique-fr', analyse: r.analyse });
+      return { analyse: r.analyse, validation: await validerImport(lot.id) };
+    };
+    const v1 = await importerEtValider('exemple-reimport-corrige-v1.csv');
+    expect(v1.validation.nombreOperations).toBe(3);
+
+    const v2 = await importerEtValider('exemple-reimport-corrige-v2.csv');
+    // Lignes 2 et 3 identiques à la v1 : doublons certains, ignorés. Ligne 5 (heure corrigée) : doublon probable.
+    expect(v2.analyse.lignes.map((l) => [l.numero, l.statut])).toEqual([
+      [2, 'doublon'],
+      [3, 'doublon'],
+      [4, 'ok'],
+      [5, 'avertissement'],
+      [6, 'ok'],
+    ]);
+    expect(v2.analyse.rapport).toMatchObject({ total: 5, importees: 3, doublons: 2 });
+    // À la validation du lot, le doublon probable reste en brouillon, nommé.
+    expect(v2.validation.nombreOperations).toBe(2);
+    expect(v2.validation.enBrouillon.map((e) => e.operation.ligneImport)).toEqual([5]);
+
+    const balances = calculerBalances(await listerOperationsValidees(), [], await lireParametres()).parOperateurCentimes;
+    expect(balances).toEqual({ WU: 15_000 - 6_000 + 4_500, RIA: -8_000, MG: 1_200 });
+  });
 
   it('chaque fichier de docs/samples a son cas de test', () => {
     const fichiers = readdirSync(DOSSIER).filter((f) => /\.(csv|txt|tsv)$/i.test(f));

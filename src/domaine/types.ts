@@ -93,6 +93,8 @@ export const CHAMPS_IMPORT = [
   'mtcn',
   'client',
   'commentaire',
+  /** Statut de la transaction chez l'opérateur (payée, annulée…) : sert à écarter les annulations. */
+  'statut',
 ] as const;
 export type ChampImport = (typeof CHAMPS_IMPORT)[number];
 
@@ -146,6 +148,12 @@ export interface Operation extends MetaEnregistrement {
   commentaire?: string | undefined;
   importId?: string | undefined;
   ligneImport?: number | undefined;
+  /**
+   * Ajout D-17 : identifiant de l'opération dont celle-ci est peut-être le doublon (marque posée à
+   * l'import ou à la validation d'un lot). Une opération marquée n'est jamais validée en masse avec
+   * son lot : elle reste en brouillon jusqu'à une validation individuelle ou explicite.
+   */
+  doublonPotentielDe?: string | undefined;
   /** `operateur|type|montantCentimes|jour|refNormalisee` (D-08). */
   empreinte: string;
   /**

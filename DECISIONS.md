@@ -59,7 +59,7 @@ Règle : `pages → ui/donnees/domaine`, `donnees → domaine`, `domaine → rie
 ## D‑03 — Montants en centimes entiers ✅
 
 - Tous les montants sont stockés en **centimes (entiers)** : champs suffixés `…Centimes`. Aucun flottant n'est utilisé pour les calculs.
-- Conversion saisie → centimes via `parserMontant("1 234,56")` (accepte `,` ou `.` décimal, espaces/espaces insécables comme séparateurs de milliers, symbole €). Arrondi au centime le plus proche (demi vers le haut) uniquement à la conversion.
+- Conversion saisie → centimes via `parserMontant("1 234,56")` (accepte `,` ou `.` décimal, espaces/espaces insécables comme séparateurs de milliers, symbole €). Arrondi au centime le plus proche (demi vers le haut) uniquement à la conversion. Précisions D‑17 : « 0.500 » = 0,50 € ; « (12) » = −12 ; « (-12) » refusé ; à l'import, séparateur décimal déduit par colonne.
 - Affichage via `Intl.NumberFormat('fr-FR', { style: 'currency', currency })`.
 
 ## D‑04 — Modèle de données ✅
@@ -179,7 +179,7 @@ Produites par une fonction pure `detecterAlertes(contexte)` → `{ id, niveau: '
 
 - **Doublon fort** : même opérateur + même `mtcn` (ou même `reference` si pas de MTCN), normalisés (majuscules, sans espaces ni tirets).
 - **Doublon probable** : même opérateur, même type, même montant, écart d'horodatage ≤ `fenetreDoublonMinutes`.
-- `empreinte = operateur|type|montantCentimes|jour|refNormalisee`. À l'import, un doublon fort est **ignoré par défaut** (l'utilisateur peut forcer l'import) ; un doublon probable est importé en brouillon avec avertissement.
+- `empreinte = operateur|type|montantCentimes|jour|refNormalisee`. À l'import, un doublon fort est **ignoré par défaut** (l'utilisateur peut forcer l'import) ; un doublon probable est importé en brouillon avec avertissement. **Complété par D‑17** : ligne strictement identique = doublon fort à l'import ; marque persistante `doublonPotentielDe` ; la validation d'un lot ne valide jamais une opération marquée.
 
 ## D‑09 — Import CSV : architecture évolutive ✅
 
@@ -248,3 +248,21 @@ Fichier → [1] lecture octets → [2] détection encodage (BOM, UTF‑8 strict,
 - La restauration **remplace toutes les données métier** dans une transaction unique (tout ou rien) mais **conserve les instantanés locaux**, dont un instantané « avant restauration » créé automatiquement : une restauration malencontreuse reste réversible.
 - Instantanés locaux : un par jour (au démarrage si le dernier a plus de 24 h), 7 conservés, sans pièces jointes (taille maîtrisée) ; les pièces jointes ne sont protégées que par les exports ZIP.
 - La protection `beforeunload` n'est armée que pendant une écriture IndexedDB en cours (middleware Dexie), pour ne pas importuner l'utilisateur à chaque fermeture.
+
+## D‑17 — Import : règles de sûreté ✅ (revue de code, 2026‑12‑01)
+
+Une revue indépendante a montré que l'import pouvait compter deux fois une opération, en perdre ou en lire une fausse. Règles adoptées (détail et messages : `docs/IMPORT_CSV.md` §2) :
+
+1. **Réimport d'un fichier corrigé / doublons** (complète D‑08)
+   - À l'import, une ligne **strictement identique** à une opération enregistrée (même opérateur, type, montant, **même minute**, sans MTCN/référence ni client contradictoires) est un **doublon fort**, même sans MTCN : ignorée par défaut, forçable. Deux lignes identiques **du même fichier** restent un doublon probable (deux clients peuvent envoyer la même somme).
+   - Un doublon probable (ou un doublon fort forcé) est importé en brouillon avec une **marque persistante** : `Operation.doublonPotentielDe?: string` (id de l'opération répétée, ou de l'autre ligne du lot). Ajout compatible au schéma (`schemaOperationBase`, facultatif) : les sauvegardes antérieures restent valides. Pas d'index (base v1 inchangée) : la recherche part des opérations du lot (index `importId`).
+   - `validerLot` (`validerImport`) **relance la détection** contre les opérations **validées** au moment de la validation et **ne valide jamais en masse** une opération marquée (marque encore valable : opération répétée ni à la corbeille ni annulée) ou nouvellement repérée : elle reste en brouillon, reçoit la marque, et est renvoyée dans `enBrouillon` avec un motif lisible. Le lot passe en `valide` ; l'audit dit « N validées, M laissées en brouillon (doublons possibles) ».
+   - Option explicite `validerAussi` (id → ids des doublons **présentés**) : la boîte de confirmation liste ces opérations **nommément** ; une opération n'est validée que si aucun autre doublon n'est apparu depuis. Sinon, validation une par une (`validerOperation`), proposée dans le lot.
+2. **Structure du fichier** : un guillemet non refermé ou mal placé (erreur PapaParse `Quotes`) **bloque l'import** (`TableauCsv.erreurs` → `problemesGeneraux`, numéro de ligne physique) ; `importerEnBrouillon` refuse toute analyse qui porte un problème général. Les fins de ligne sont unifiées avant découpage (CRLF et LF mélangés fusionnaient deux lignes). Un saut de ligne dans une cellule utile (tout champ sauf le commentaire) met la ligne en erreur (règle non désactivable `saut_de_ligne`).
+3. **Nombre de cellules incohérent** (`colonnes_incoherentes`) : **erreur** par défaut (valeurs décalées) ; cellules vides en trop à la fin tolérées ; désactivable explicitement, avec un avertissement affiché.
+4. **Montants** : `parserMontant` n'accepte plus un premier groupe de milliers « 0 » (« 0.500 » = 0,50 €) ; « (12) » = −12, « (-12) » refusé. À l'import en séparateur **automatique**, la convention est **déduite par colonne** (à défaut, des autres colonnes de montants du fichier) ; une valeur ambiguë (« 1,500 », « 1.500 ») sans preuve est une **erreur** (« Précisez le séparateur décimal du profil »), jamais devinée. La saisie manuelle garde le comportement D‑03.
+5. **Type** : une valeur de type présente mais non reconnue est une erreur `type_connu`, même avec `typeSelonSigne` (le signe ne décide que si la cellule est vide).
+6. **Statut ≠ type** : nouveau champ d'import `statut` (ajout à `CHAMPS_IMPORT`, compatible avec les profils existants) ; « Statut/Status/État » ne sont plus des synonymes du type ; « Payé/Paid » ne sont plus des réceptions d'office (retirés aussi des gabarits WU et RIA). Règle `transaction_annulee` : une valeur *annulée, remboursée, refusée, rejetée, void, reversal, extourne, échouée, expirée…* dans la colonne statut ou type **ignore** la ligne par défaut, avec un message ; « Importer quand même » la force (option d'analyse `forcerLignes`, qui remplace `forcerDoublons`).
+7. **Lignes de total** : reconnues seulement si la date est vide (aucun chiffre) et qu'une cellule annonce un total, ou si la **première** cellule commence par « Total »/« Sous‑total » hors colonne de texte libre. Une vraie ligne à la date mal formée reste une ligne (en erreur).
+8. **Corrections de l'assistant** : corrections et « Importer quand même » sont effacés dès que la lecture, le profil, les colonnes ou la conversion changent, avec le message « Les corrections ont été réinitialisées » (numéros de ligne et valeurs converties ne correspondent plus).
+9. **Dates ambiguës** : sans profil (réglage ponctuel), si toutes les dates se lisent jour/mois **et** mois/jour avec des résultats différents, l'assistant ne devine pas : il demande le format à l'étape « Colonnes » (aperçu des deux lectures) et bloque la vérification tant qu'il n'est pas choisi. Un profil choisi ou reconnu fixe le format.

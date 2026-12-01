@@ -86,9 +86,6 @@ export const SYNONYMES_CHAMPS: Readonly<Record<ChampImport, readonly string[]>> 
     'operation',
     'direction',
     'mouvement',
-    'statut',
-    'status',
-    'etat',
   ],
   montant: [
     'montant',
@@ -140,6 +137,9 @@ export const SYNONYMES_CHAMPS: Readonly<Record<ChampImport, readonly string[]>> 
     'name',
   ],
   commentaire: ['commentaire', 'commentaires', 'comment', 'comments', 'remarque', 'remarques', 'note', 'notes', 'observation', 'observations', 'libelle', 'description'],
+  // Un statut (« Payé », « Annulé ») n'est PAS un type d'opération (revue #6) : champ à part, qui
+  // sert seulement à écarter les transactions annulées, remboursées ou refusées.
+  statut: ['statut', 'status', 'etat', 'state', 'transaction status', 'statut transaction', 'statut de la transaction', 'etat transaction', 'etat de la transaction'],
 };
 
 const HEURE_DANS_TEXTE = /\d{1,2}[:h]\d{2}/;

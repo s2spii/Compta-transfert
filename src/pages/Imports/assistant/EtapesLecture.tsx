@@ -180,6 +180,15 @@ export function EtapeApercu({ etat, onModifierLecture, onRetour, onContinuer }: 
               Le séparateur ne correspond sans doute pas au fichier : essayez le point-virgule, la virgule ou la tabulation.
             </Bandeau>
           ) : null}
+          {tableau.erreurs.length > 0 ? (
+            <Bandeau ton="critique" titre="Fichier illisible tel quel : import impossible" role="alert">
+              <ul className="list-disc pl-5">
+                {tableau.erreurs.map((e) => (
+                  <li key={e}>{e}</li>
+                ))}
+              </ul>
+            </Bandeau>
+          ) : null}
           {tableau.avertissements.map((a) => (
             <Bandeau key={a} ton="attention">
               {a}
@@ -231,7 +240,7 @@ export function EtapeApercu({ etat, onModifierLecture, onRetour, onContinuer }: 
 
       <div className="flex flex-wrap justify-between gap-2">
         <Bouton onClick={onRetour}>Changer de fichier</Bouton>
-        <Bouton variante="principal" onClick={onContinuer} disabled={tableau.lignes.length === 0}>
+        <Bouton variante="principal" onClick={onContinuer} disabled={tableau.lignes.length === 0 || tableau.erreurs.length > 0}>
           Continuer : choisir les colonnes
           <IconeChevronDroite />
         </Bouton>

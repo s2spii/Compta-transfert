@@ -9,11 +9,22 @@
 import { formaterDateHeure } from '@/domaine/dates';
 import type { ImportLot, Operation } from '@/domaine/types';
 import { ErreurEtatInvalide } from '@/donnees/erreurs';
-import { annulerLot, creerOperationsEnLot, trouverLotsParEmpreinte, validerLot, type ResultatLot } from '@/donnees/importLots';
+import {
+  annulerLot,
+  apercuValidationLot,
+  creerOperationsEnLot,
+  trouverLotsParEmpreinte,
+  validerLot,
+  type ApercuValidationLot,
+  type OptionsValidationLot,
+  type ResultatLot,
+  type ResultatValidationLot,
+  type SaisieOperationImportee,
+} from '@/donnees/importLots';
 import { joursClotures } from '@/donnees/journees';
 import { listerToutesOperations } from '@/donnees/operations';
 import { lireParametres } from '@/donnees/parametres';
-import { evaluerLignes, joursDesLignes, preparerLignes, type AnalyseImport, type CorrectionsLignes } from './analyse';
+import { evaluerLignes, joursDesLignes, preparerLignes, type AnalyseImport, type CorrectionsLignes, type LigneAnalysee } from './analyse';
 import { empreinteSha256 } from './lecture/empreinte';
 import { lireOctets, type LectureFichier } from './lecture/lecture';
 import type { TableauCsv } from './lecture/parseur';
@@ -60,7 +71,8 @@ export function lotsActifs(lots: readonly ImportLot[]): ImportLot[] {
 export interface OptionsAnalyseImport {
   activation?: ActivationRegles;
   corrections?: CorrectionsLignes;
-  forcerDoublons?: ReadonlySet<number>;
+  /** Lignes à importer quand même (doublons certains, transactions annulées). */
+  forcerLignes?: ReadonlySet<number>;
   /** Instant de référence (dates futures) ; défaut : maintenant. */
   maintenant?: Date;
   surProgression?: (avancement: number) => void;
@@ -90,8 +102,9 @@ export async function analyserImport(
     parametres,
     joursClotures: clotures,
     operationsExistantes,
+    problemesLecture: tableau.erreurs,
     ...(options.activation ? { activation: options.activation } : {}),
-    ...(options.forcerDoublons ? { forcerDoublons: options.forcerDoublons } : {}),
+    ...(options.forcerLignes ? { forcerLignes: options.forcerLignes } : {}),
     ...(progression ? { surProgression: (a: number) => progression(0.4 + a * 0.6) } : {}),
   });
 }
@@ -126,11 +139,28 @@ export interface DemandeImport {
 }
 
 /**
+ * Saisie d'une ligne à importer, avec la marque de doublon (D-17) : un doublon probable, ou un
+ * doublon certain forcé, est relié à l'opération (ou à la ligne du fichier) qu'il semble répéter.
+ */
+function saisieImportee(ligne: LigneAnalysee, saisie: NonNullable<LigneAnalysee['saisie']>): SaisieOperationImportee {
+  const d = ligne.doublon;
+  if (!d) return saisie;
+  const operationId = d.operations[0]?.id;
+  const autreLigne = d.lignes[0];
+  if (operationId !== undefined) return { ...saisie, doublonPotentiel: { operationId } };
+  if (autreLigne !== undefined) return { ...saisie, doublonPotentiel: { ligne: autreLigne } };
+  return saisie;
+}
+
+/**
  * Écrit les lignes retenues dans un lot EN BROUILLON (une transaction ; échec total si une
  * journée concernée a été clôturée entre-temps). Les opérations ne comptent pas encore.
  */
 export async function importerEnBrouillon(demande: DemandeImport): Promise<{ lot: ImportLot; operations: Operation[] }> {
-  const saisies = demande.analyse.lignes.flatMap((l) => (l.aImporter && l.saisie ? [l.saisie] : []));
+  // Fichier illisible (guillemet non refermé…) ou réglages incomplets : rien n'est écrit (revue #2).
+  const bloquant = demande.analyse.problemesGeneraux[0];
+  if (bloquant) throw new ErreurEtatInvalide(`Import impossible : ${bloquant}`);
+  const saisies = demande.analyse.lignes.flatMap((l) => (l.aImporter && l.saisie ? [saisieImportee(l, l.saisie)] : []));
   if (saisies.length === 0) throw new ErreurEtatInvalide('Aucune ligne à importer : corrigez les erreurs ou forcez les doublons à importer.');
   if (!demande.autoriserReimport) {
     const deja = lotsActifs(await trouverLotsParEmpreinte(demande.empreinte));
@@ -153,9 +183,18 @@ export async function importerEnBrouillon(demande: DemandeImport): Promise<{ lot
   );
 }
 
-/** Validation définitive : les brouillons du lot deviennent des opérations validées. */
-export function validerImport(lotId: string): Promise<ResultatLot> {
-  return validerLot(lotId);
+/** Ce que ferait la validation du lot : opérations validées, et doublons possibles laissés en brouillon (D-17). */
+export function apercuValidationImport(lotId: string, options: OptionsValidationLot = {}): Promise<ApercuValidationLot> {
+  return apercuValidationLot(lotId, options);
+}
+
+/**
+ * Validation définitive : les brouillons du lot deviennent des opérations validées, SAUF les doublons
+ * possibles (marqués à l'import ou repérés maintenant), qui restent en brouillon — à moins que
+ * l'utilisateur ne les ait acceptés nommément (`validerAussi`).
+ */
+export function validerImport(lotId: string, options: OptionsValidationLot = {}): Promise<ResultatValidationLot> {
+  return validerLot(lotId, options);
 }
 
 /** Annulation complète : toutes les opérations du lot partent à la corbeille (motif tracé). */

@@ -73,6 +73,15 @@ describe('schemaOperation', () => {
   });
 });
 
+describe('schemaOperation — marque de doublon potentiel (revue #1, D-17)', () => {
+  it('conserve l’identifiant de l’opération dont elle est peut-être le doublon (champ facultatif)', () => {
+    const marquee = { ...operation, statut: 'brouillon' as const, doublonPotentielDe: 'autre-operation' };
+    expect(schemaOperation.parse(marquee).doublonPotentielDe).toBe('autre-operation');
+    expect(schemaOperation.parse(operation).doublonPotentielDe).toBeUndefined();
+    expect(schemaOperation.safeParse({ ...operation, doublonPotentielDe: '' }).success).toBe(false);
+  });
+});
+
 describe('schemaDepot', () => {
   const depot: Depot = {
     ...meta,

@@ -3,16 +3,17 @@
  * séparateur décimal, correspondance des types et des opérateurs), et enregistrement en profil.
  */
 import { useMemo, useState } from 'react';
-import { formaterDateHeure } from '@/domaine/dates';
-import { formaterMontant, parserMontant } from '@/domaine/montants';
+import { formaterDateHeure, formaterJour, jourLocal } from '@/domaine/dates';
+import { formaterMontant } from '@/domaine/montants';
 import { LIBELLES_OPERATEUR, LIBELLES_TYPE, OPERATEURS_ORDONNES } from '@/domaine/operateurs';
 import { OPERATEURS, TYPES_OPERATION, type ChampImport, type Operateur, type TypeOperation } from '@/domaine/types';
 import { problemesConfiguration } from '@/import-csv/analyse';
-import { convertirValeurs, reconnaitreOperateur, reconnaitreType } from '@/import-csv/conversion';
-import { FORMATS_DATE_COURANTS, formatDateLisible, suggererFormatDate } from '@/import-csv/dates';
+import { convertirValeurs, lireMontant, reconnaitreOperateur, reconnaitreType } from '@/import-csv/conversion';
+import { FORMATS_DATE_COURANTS, formatDateLisible, parserDateImport, suggererFormatDate, type AmbiguiteDate } from '@/import-csv/dates';
 import { CHAMPS_FACULTATIFS, LIBELLES_CHAMPS_IMPORT } from '@/import-csv/libelles';
 import { extraireValeurs, normaliserCle, type IndicesMapping } from '@/import-csv/mapping';
 import { valeursDistinctes } from '@/import-csv/preparation';
+import { deduireSeparateursDecimaux, estMontantAmbigu } from '@/import-csv/separateurDecimal';
 import type { ConfigurationImport } from '@/import-csv/types';
 import { Bouton } from '@/ui/Bouton';
 import { Carte } from '@/ui/Carte';
@@ -22,7 +23,7 @@ import { IconeChevronDroite } from '@/ui/icones';
 import { abreger, formaterNombre } from '../outils';
 import { Bandeau } from './Elements';
 import { EnregistrerProfil } from './EnregistrerProfil';
-import type { ActionsAssistant, EtatAssistant } from './useAssistantImport';
+import { formatDateAPreciser, type ActionsAssistant, type EtatAssistant } from './useAssistantImport';
 
 const AUTRE_FORMAT = '__autre__';
 const LIGNES_EXEMPLE = 30;
@@ -82,6 +83,15 @@ export function EtapeColonnes({ etat, actions }: ProprietesEtapeColonnes) {
     () => (lecture && indices.operateur !== undefined ? valeursDistinctes(lecture.tableau, indices.operateur) : []),
     [lecture, indices.operateur],
   );
+  // Séparateur décimal « automatique » : déduit de TOUTE la colonne, comme à l'import (revue #4).
+  const separateurAuto = configuration?.separateurDecimal === 'auto';
+  const separateursDecimaux = useMemo(
+    () => (lecture && separateurAuto ? deduireSeparateursDecimaux(lecture.tableau.lignes.map((l) => l.cellules), indices) : {}),
+    [lecture, indices, separateurAuto],
+  );
+  // Dates lisibles en jour/mois ET en mois/jour, sans profil : à préciser (revue #18).
+  const { formatDateConfirme } = etat;
+  const ambiguiteDate = useMemo(() => formatDateAPreciser({ formatDateConfirme, lecture, indices }), [formatDateConfirme, lecture, indices]);
   if (!lecture || !configuration) return null;
 
   const { tableau } = lecture;
@@ -89,7 +99,10 @@ export function EtapeColonnes({ etat, actions }: ProprietesEtapeColonnes) {
   const exemples = tableau.entetes.map((_, i) => abreger(premieres.find((l) => (l.cellules[i] ?? '').trim() !== '')?.cellules[i] ?? ''));
   const contexte: ContexteColonnes = { entetes: tableau.entetes, exemples, indices, onChange: actions.modifierIndice };
   const modifier = (modifs: Partial<ConfigurationImport>) => actions.modifierConfiguration(modifs);
-  const problemes = problemesConfiguration(configuration, indices);
+  const problemes = [
+    ...problemesConfiguration(configuration, indices),
+    ...(ambiguiteDate ? ['Précisez si les dates sont écrites jour/mois ou mois/jour (« Lecture des dates »).'] : []),
+  ];
 
   // Date : exemple lu avec le format courant.
   const colonneDate = indices.dateHeure ?? indices.date;
@@ -102,15 +115,26 @@ export function EtapeColonnes({ etat, actions }: ProprietesEtapeColonnes) {
         .join(' ')
     : undefined;
   const dateLue = ligneDatee
-    ? (convertirValeurs(extraireValeurs(ligneDatee.cellules, indices, configuration.valeursParDefaut), configuration).convertie.dateHeure ?? null)
+    ? (convertirValeurs(extraireValeurs(ligneDatee.cellules, indices, configuration.valeursParDefaut), configuration, { separateursDecimaux }).convertie.dateHeure ?? null)
     : null;
   const formatSuggere = suggererFormatDate(valeursDate);
   const formatConnu = FORMATS_DATE_COURANTS.includes(configuration.formatDate);
   const valeurFormat = formatLibre || !formatConnu ? AUTRE_FORMAT : configuration.formatDate;
 
   // Montant : exemple lu avec le séparateur décimal courant.
-  const exempleMontant = indices.montant === undefined ? undefined : premieres.map((l) => l.cellules[indices.montant!] ?? '').find((v) => v.trim() !== '');
-  const montantLu = exempleMontant ? parserMontant(exempleMontant, { separateurDecimal: configuration.separateurDecimal }) : null;
+  const valeursMontant = indices.montant === undefined ? [] : tableau.lignes.map((l) => (l.cellules[indices.montant!] ?? '').trim()).filter(Boolean);
+  const separateurDeduit = separateursDecimaux.montant ?? null;
+  // Exemple : de préférence une valeur ambiguë (« 1,500 »), pour montrer comment elle sera lue.
+  const exempleMontant = valeursMontant.find(estMontantAmbigu) ?? valeursMontant[0];
+  const montantLu = exempleMontant ? lireMontant(exempleMontant, 'montant', configuration, separateursDecimaux) : null;
+  const libelleAuto =
+    !separateurAuto || indices.montant === undefined
+      ? 'Automatique'
+      : separateurDeduit
+        ? `Automatique (${separateurDeduit === ',' ? 'virgule' : 'point'}, d’après les montants du fichier)`
+        : valeursMontant.some(estMontantAmbigu)
+          ? 'Automatique (indéterminé : à préciser)'
+          : 'Automatique';
 
 
   const changerModeDate = (mode: 'une' | 'deux') => {
@@ -131,14 +155,19 @@ export function EtapeColonnes({ etat, actions }: ProprietesEtapeColonnes) {
     else actions.modifierIndice('operateur', undefined);
   };
 
-  // Aperçu de la conversion des premières lignes.
+  // Aperçu de la conversion des premières lignes (mêmes règles qu'à l'import).
   const apercu = premieres.slice(0, 5).map((l) => ({
     numero: l.numero,
-    ...convertirValeurs(extraireValeurs(l.cellules, indices, configuration.valeursParDefaut), configuration),
+    ...convertirValeurs(extraireValeurs(l.cellules, indices, configuration.valeursParDefaut), configuration, { separateursDecimaux }),
   }));
 
   return (
     <div className="flex flex-col gap-4">
+      {etat.avis ? (
+        <Bandeau ton="info" role="status" onFermer={actions.fermerAvis}>
+          {etat.avis}
+        </Bandeau>
+      ) : null}
       {etat.introuvables.length > 0 ? (
         <Bandeau ton="info" titre="Colonnes du profil absentes de ce fichier">
           {etat.introuvables.map((i) => `${LIBELLES_CHAMPS_IMPORT[i.champ]} (« ${String(i.colonne)} »)`).join(', ')}. Choisissez-les ci-dessous si le fichier les
@@ -238,6 +267,15 @@ export function EtapeColonnes({ etat, actions }: ProprietesEtapeColonnes) {
 
       <Carte titre="Lecture des dates et des montants">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          {ambiguiteDate ? (
+            <ChoixJourMois
+              ambiguite={ambiguiteDate}
+              onChoisir={(format) => {
+                setFormatLibre(false);
+                modifier({ formatDate: format });
+              }}
+            />
+          ) : null}
           <div className="flex flex-col gap-2">
             <Selecteur
               libelle="Format des dates"
@@ -288,14 +326,18 @@ export function EtapeColonnes({ etat, actions }: ProprietesEtapeColonnes) {
               valeur={configuration.separateurDecimal}
               onChange={(v) => modifier({ separateurDecimal: v || 'auto' })}
               options={[
-                { valeur: 'auto', libelle: 'Automatique' },
+                { valeur: 'auto', libelle: libelleAuto },
                 { valeur: ',', libelle: 'Virgule (150,00)' },
                 { valeur: '.', libelle: 'Point (150.00)' },
               ]}
             />
             {exempleMontant && montantLu ? (
               <p className={montantLu.ok ? 'text-sm text-succes' : 'text-sm font-semibold text-critique'} aria-live="polite">
-                {montantLu.ok ? `« ${abreger(exempleMontant)} » est lu ${formaterMontant(montantLu.centimes)}.` : `« ${abreger(exempleMontant)} » est illisible.`}
+                {montantLu.ok
+                  ? `« ${abreger(exempleMontant)} » est lu ${formaterMontant(montantLu.centimes)}.`
+                  : estMontantAmbigu(exempleMontant)
+                    ? `${montantLu.erreur} Choisissez le séparateur des décimales.`
+                    : `« ${abreger(exempleMontant)} » est illisible.`}
               </p>
             ) : null}
           </div>
@@ -383,6 +425,30 @@ export function EtapeColonnes({ etat, actions }: ProprietesEtapeColonnes) {
         profilActuel={etat.profil}
         onEnregistre={actions.profilEnregistre}
       />
+    </div>
+  );
+}
+
+/** Revue #18 : dates lisibles dans les deux sens ; l'utilisateur choisit, on ne devine pas. */
+function ChoixJourMois({ ambiguite, onChoisir }: { ambiguite: AmbiguiteDate; onChoisir: (format: string) => void }) {
+  const lire = (format: string) => {
+    const d = parserDateImport(ambiguite.exemple, format);
+    return d ? formaterJour(jourLocal(d), 'long') : '?';
+  };
+  return (
+    <div className="sm:col-span-2">
+      <Bandeau ton="attention" titre="Jour ou mois en premier ?" role="status">
+        <div className="flex flex-col gap-2">
+          <p>
+            Toutes les dates du fichier peuvent se lire de deux façons : « {abreger(ambiguite.exemple)} » est le <strong>{lire(ambiguite.jourMois)}</strong> (jour/mois) ou
+            le <strong>{lire(ambiguite.moisJour)}</strong> (mois/jour). Choisissez avant de vérifier les lignes.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Bouton onClick={() => onChoisir(ambiguite.jourMois)}>Jour/mois : {lire(ambiguite.jourMois)}</Bouton>
+            <Bouton onClick={() => onChoisir(ambiguite.moisJour)}>Mois/jour : {lire(ambiguite.moisJour)}</Bouton>
+          </div>
+        </div>
+      </Bandeau>
     </div>
   );
 }

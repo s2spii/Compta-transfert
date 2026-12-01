@@ -1,17 +1,28 @@
 /**
  * Lot d'import : actions (valider, annuler, exporter le rapport, voir les opérations), rapport
  * détaillé ligne par ligne, et résumé. Partagé par l'étape « Import » et l'historique.
+ *
+ * Validation (D-17) : la boîte de confirmation dit combien d'opérations seront validées et liste
+ * NOMMÉMENT les doublons possibles qui resteront en brouillon (option explicite pour les valider
+ * aussi). Après validation, les opérations restées en brouillon sont listées avec leur motif.
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router';
 import { chemins } from '@/chemins';
 import { formaterDateHeure } from '@/domaine/dates';
-import type { ImportLot, LigneRapportImport, StatutLigneImport } from '@/domaine/types';
+import { formaterMontant } from '@/domaine/montants';
+import { LIBELLES_TYPE } from '@/domaine/operateurs';
+import { pluriel } from '@/domaine/texte';
+import type { ImportLot, LigneRapportImport, Operation, StatutLigneImport } from '@/domaine/types';
 import { messageErreur } from '@/donnees/erreurs';
-import { LONGUEUR_MIN_MOTIF } from '@/donnees/operations';
-import { annulerImport, validerImport } from '@/import-csv/importeur';
+import { useOperations } from '@/donnees/hooks';
+import type { ApercuValidationLot, OperationEnAttente } from '@/donnees/importLots';
+import { LONGUEUR_MIN_MOTIF, validerOperation } from '@/donnees/operations';
+import { annulerImport, apercuValidationImport, validerImport } from '@/import-csv/importeur';
 import { exporterRapportLot, LIBELLES_STATUT_RAPPORT, resumeRapport } from '@/import-csv/rapport';
 import { Badge, BadgeStatut, type TonBadge } from '@/ui/Badge';
 import { Bouton, LienBouton } from '@/ui/Bouton';
+import { CaseACocher } from '@/ui/Champ';
 import { ConfirmerDialogue } from '@/ui/Dialogue';
 import { IconeTelecharger, IconeValide } from '@/ui/icones';
 import { Onglets, Pagination } from '@/ui/Navigation';
@@ -57,18 +68,7 @@ export function ActionsLot({ lot, compact = false }: { lot: ImportLot; compact?:
         Exporter le rapport (CSV)
       </Bouton>
 
-      <ConfirmerDialogue
-        ouvert={dialogue === 'valider'}
-        onFermer={() => setDialogue(null)}
-        variante="principal"
-        titre="Valider définitivement cet import ?"
-        message={`Les ${lot.rapport.importees} opérations en brouillon de « ${lot.nomFichier} » deviendront des opérations validées et compteront dans les balances.`}
-        libelleConfirmer="Valider définitivement"
-        onConfirmer={async () => {
-          const r = await validerImport(lot.id);
-          toast.succes(`Import validé : ${r.nombreOperations} opération${r.nombreOperations > 1 ? 's' : ''} validée${r.nombreOperations > 1 ? 's' : ''}`);
-        }}
-      />
+      <DialogueValidation lot={lot} ouvert={dialogue === 'valider'} onFermer={() => setDialogue(null)} />
       <ConfirmerDialogue
         ouvert={dialogue === 'annuler'}
         onFermer={() => setDialogue(null)}
@@ -82,6 +82,167 @@ export function ActionsLot({ lot, compact = false }: { lot: ImportLot; compact?:
           toast.succes(`Import annulé : ${r.nombreOperations} opération${r.nombreOperations > 1 ? 's' : ''} mise${r.nombreOperations > 1 ? 's' : ''} à la corbeille`);
         }}
       />
+    </div>
+  );
+}
+
+// ─── Validation du lot (D-17) ──────────────────────────────────────────────
+
+const accord = (n: number, singulier: string, pluriel_: string) => (n > 1 ? pluriel_ : singulier);
+
+function decrireOperationLot(op: Operation): string {
+  return `${formaterDateHeure(op.dateHeure)}, ${LIBELLES_TYPE[op.type].toLowerCase()} de ${formaterMontant(op.montantCentimes, op.devise)}`;
+}
+
+/** Résumé du résultat de validation, pour le toast. */
+export function messageValidation(validees: number, enBrouillon: number): string {
+  const base = `Import validé : ${pluriel(validees, 'opération')} ${accord(validees, 'validée', 'validées')}`;
+  return enBrouillon > 0 ? `${base}, ${enBrouillon} ${accord(enBrouillon, 'laissée', 'laissées')} en brouillon (${accord(enBrouillon, 'doublon possible', 'doublons possibles')})` : base;
+}
+
+function DialogueValidation({ lot, ouvert, onFermer }: { lot: ImportLot; ouvert: boolean; onFermer: () => void }) {
+  const toast = useToast();
+  const [apercu, setApercu] = useState<ApercuValidationLot | null>(null);
+  const [erreurApercu, setErreurApercu] = useState<string | null>(null);
+  const [validerAussi, setValiderAussi] = useState(false);
+  const [etaitOuvert, setEtaitOuvert] = useState(ouvert);
+
+  // Réinitialise l'aperçu à chaque ouverture (pendant le rendu, comme ConfirmerDialogue).
+  if (ouvert !== etaitOuvert) {
+    setEtaitOuvert(ouvert);
+    if (ouvert) {
+      setApercu(null);
+      setErreurApercu(null);
+      setValiderAussi(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!ouvert) return;
+    let actif = true;
+    apercuValidationImport(lot.id).then(
+      (a) => {
+        if (actif) setApercu(a);
+      },
+      (e: unknown) => {
+        if (actif) setErreurApercu(messageErreur(e));
+      },
+    );
+    return () => {
+      actif = false;
+    };
+  }, [ouvert, lot.id]);
+
+  const enAttente = apercu?.enAttente ?? [];
+  const message = erreurApercu ? (
+    <p className="font-semibold text-critique">{erreurApercu}</p>
+  ) : !apercu ? (
+    <p className="text-encre-douce">Recherche des doublons possibles…</p>
+  ) : (
+    <div className="flex flex-col gap-3">
+      <p>
+        {pluriel(apercu.aValider.length, 'opération')} {accord(apercu.aValider.length, 'deviendra validée et comptera', 'deviendront validées et compteront')} dans les
+        balances.
+      </p>
+      {enAttente.length > 0 ? (
+        <div className="flex flex-col gap-2 rounded-champ border border-attention bg-attention-fond p-3">
+          <p className="font-semibold">
+            {pluriel(enAttente.length, 'opération')} {accord(enAttente.length, 'restera', 'resteront')} en brouillon : {accord(enAttente.length, 'c’est peut-être un doublon', 'ce sont peut-être des doublons')}{' '}
+            d’opérations déjà enregistrées.
+          </p>
+          <ListeEnAttente enAttente={enAttente} />
+          <CaseACocher
+            libelle={enAttente.length > 1 ? `Valider aussi ces ${enAttente.length} opérations (je les ai vérifiées)` : 'Valider aussi cette opération (je l’ai vérifiée)'}
+            coche={validerAussi}
+            onChange={setValiderAussi}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+
+  return (
+    <ConfirmerDialogue
+      ouvert={ouvert}
+      onFermer={onFermer}
+      variante="principal"
+      titre="Valider définitivement cet import ?"
+      message={message}
+      libelleConfirmer="Valider définitivement"
+      onConfirmer={async () => {
+        const accepte = validerAussi ? Object.fromEntries(enAttente.map((e) => [e.operation.id, e.doublons.map((d) => d.id)])) : undefined;
+        const r = await validerImport(lot.id, accepte ? { validerAussi: accepte } : {});
+        toast.succes(messageValidation(r.nombreOperations, r.enBrouillon.length));
+      }}
+    />
+  );
+}
+
+function ListeEnAttente({ enAttente }: { enAttente: readonly OperationEnAttente[] }) {
+  return (
+    <ul className="flex max-h-60 flex-col gap-2 overflow-y-auto text-sm">
+      {enAttente.map(({ operation, motif }) => (
+        <li key={operation.id}>
+          <span className="font-semibold">
+            {operation.ligneImport !== undefined ? `Ligne ${operation.ligneImport} — ` : ''}
+            {decrireOperationLot(operation)}
+          </span>
+          <br />
+          <span className="text-encre-douce">{motif}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Opérations d'un lot validé restées en brouillon (doublons possibles) : à vérifier une par une. */
+export function BrouillonsRestants({ lot }: { lot: ImportLot }) {
+  const toast = useToast();
+  const page = useOperations(lot.statut === 'valide' ? { importId: lot.id, statuts: ['brouillon'] } : { importId: '' }, { limite: 200, tri: 'date_asc' });
+  const [enCours, setEnCours] = useState<string | null>(null);
+  if (lot.statut !== 'valide' || !page || page.total === 0) return null;
+  const valider = async (op: Operation) => {
+    setEnCours(op.id);
+    try {
+      await validerOperation(op.id, { versionAttendue: op.version });
+      toast.succes(`Opération validée : ${decrireOperationLot(op)}`);
+    } catch (e) {
+      toast.erreur(messageErreur(e));
+    } finally {
+      setEnCours(null);
+    }
+  };
+  return (
+    <div className="flex flex-col gap-2 rounded-carte border border-attention bg-attention-fond px-4 py-3" role="status">
+      <p className="font-semibold">
+        {pluriel(page.total, 'opération')} de cet import {accord(page.total, 'reste', 'restent')} en brouillon et ne{' '}
+        {accord(page.total, 'compte', 'comptent')} pas : {accord(page.total, 'c’est peut-être un doublon', 'ce sont peut-être des doublons')}. Vérifiez-
+        {accord(page.total, 'la', 'les')}, puis {accord(page.total, 'validez-la', 'validez-les une par une')} — ou mettez-{accord(page.total, 'la', 'les')} à la corbeille.
+      </p>
+      <ul className="flex flex-col gap-2 text-sm">
+        {page.elements.map((op) => (
+          <li key={op.id} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <Link to={chemins.operation(op.id)} className="font-semibold text-bic underline-offset-4 hover:underline">
+              {op.ligneImport !== undefined ? `Ligne ${op.ligneImport} — ` : ''}
+              {decrireOperationLot(op)}
+            </Link>
+            {op.doublonPotentielDe ? (
+              <Link to={chemins.operation(op.doublonPotentielDe)} className="text-encre-douce underline underline-offset-4">
+                Voir l’opération qu’elle semble répéter
+              </Link>
+            ) : null}
+            <Bouton
+              variante="discret"
+              className="min-h-11 px-2"
+              chargement={enCours === op.id}
+              onClick={() => void valider(op)}
+              aria-label={`Valider l’opération de la ligne ${op.ligneImport ?? '?'}`}
+            >
+              Valider
+            </Bouton>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

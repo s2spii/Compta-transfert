@@ -6,12 +6,18 @@
  *
  * Le jugement est celui du domaine (`detecterDoublons`) ; ce module ajoute des index (par référence
  * normalisée et par opérateur/type/montant) pour rester rapide sur des fichiers de 10 000 lignes.
- * Fort ⇒ ignoré par défaut (forçable) ; probable ⇒ importé en brouillon avec avertissement.
+ * Fort ⇒ ignoré par défaut (forçable) ; probable ⇒ importé en brouillon avec avertissement, MARQUÉ
+ * (`Operation.doublonPotentielDe`) et jamais validé en masse avec son lot (DECISIONS.md D-17).
+ *
+ * Revue #1 : une ligne STRICTEMENT IDENTIQUE à une opération déjà enregistrée (même opérateur, type,
+ * montant, même minute, sans MTCN, référence ni client contradictoires) est un doublon CERTAIN même
+ * sans MTCN : c'est le cas d'un fichier corrigé réimporté.
  */
 import { formaterDateHeure } from '@/domaine/dates';
 import { detecterDoublons, normaliserReference, referenceDoublon, type CandidatDoublon, type NiveauDoublon } from '@/domaine/doublons';
 import { formaterMontant } from '@/domaine/montants';
 import { LIBELLES_TYPE } from '@/domaine/operateurs';
+import { normaliserTexteRecherche } from '@/domaine/texte';
 import type { Operateur, Operation, Parametres, TypeOperation } from '@/domaine/types';
 
 /** Ligne du fichier prête à être comparée. */
@@ -23,6 +29,7 @@ export interface CandidatImport {
   dateHeure: string;
   mtcn?: string | undefined;
   reference?: string | undefined;
+  client?: string | undefined;
 }
 
 export interface ResultatDoublonLigne {
@@ -71,6 +78,20 @@ function ajouterA<T>(carte: Map<string, T[]>, cle: string, valeur: T): void {
 
 const GRAVITE: Record<NiveauDoublon, number> = { fort: 2, probable: 1 };
 
+const minute = (iso: string) => Math.floor(new Date(iso).getTime() / 60_000);
+const texteNormalise = (t: string | undefined) => (t ? normaliserTexteRecherche(t).replace(/\s+/g, ' ').trim() : '');
+
+/**
+ * Ligne strictement identique à une opération : même minute, et ni MTCN/référence ni client qui se
+ * contredisent (l'opérateur, le type et le montant sont déjà égaux pour un doublon probable).
+ */
+function estIdentique(c: CandidatImport, op: Operation): boolean {
+  if (minute(c.dateHeure) !== minute(op.dateHeure)) return false;
+  if (referenceDoublon(c) !== referenceDoublon(op)) return false;
+  const [a, b] = [texteNormalise(c.client), texteNormalise(op.client)];
+  return a === '' || b === '' || a === b;
+}
+
 function nomReference(c: CandidatImport): string {
   return normaliserReference(c.mtcn) !== '' ? 'MTCN' : 'référence';
 }
@@ -98,6 +119,17 @@ export class DetecteurDoublons {
   verifier(c: CandidatImport): ResultatDoublonLigne | null {
     const enBase = detecterDoublons(c, this.base.candidats(c), this.parametres);
     const dansFichier = detecterDoublons(c, this.fichier.candidats(c), this.parametres);
+    const identiques = enBase.niveau === 'probable' ? enBase.probables.filter((op) => estIdentique(c, op)) : [];
+    if (identiques.length > 0) {
+      const operations = identiques.toSorted((a, b) => a.dateHeure.localeCompare(b.dateHeure));
+      return {
+        niveau: 'fort',
+        source: 'base',
+        operations,
+        lignes: [],
+        message: `Doublon certain : ligne identique à une opération déjà enregistrée (${decrireOperation(operations[0]!)}) : même opérateur, type, montant, date et heure.`,
+      };
+    }
     const graviteBase = enBase.niveau ? GRAVITE[enBase.niveau] : 0;
     const graviteFichier = dansFichier.niveau ? GRAVITE[dansFichier.niveau] : 0;
     if (graviteBase === 0 && graviteFichier === 0) return null;

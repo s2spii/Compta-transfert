@@ -4,6 +4,12 @@
  *
  * Les actions asynchrones (lecture, analyse) sont protégées contre les résultats périmés : seul
  * le dernier lancement met l'état à jour.
+ *
+ * Sûreté (D-17) :
+ * - les corrections et les lignes forcées sont attachées aux réglages qui les ont produites : tout
+ *   changement de lecture, de profil, de colonnes ou de conversion les efface (revue #12) ;
+ * - sans profil, des dates lisibles en jour/mois ET en mois/jour bloquent la vérification tant que
+ *   l'utilisateur n'a pas choisi (revue #18).
  */
 import { useMemo, useRef, useState } from 'react';
 import type { ChampImport, ProfilImport } from '@/domaine/types';
@@ -20,6 +26,7 @@ import {
 import { lireOctets, type LectureFichier, type ReglagesLecture } from '@/import-csv/lecture/lecture';
 import { indicesPourConfiguration, mappingPourProfil, type IndicesMapping, type MappingResolu } from '@/import-csv/mapping';
 import { lectureAutomatique, lectureAvecProfil } from '@/import-csv/preparation';
+import { formatsDateAmbigus, type AmbiguiteDate } from '@/import-csv/dates';
 import type { ConfigurationImport, LigneConvertie } from '@/import-csv/types';
 import type { ActivationRegles, CodeRegle } from '@/import-csv/validation/regles';
 import { ecrireActivationRegles, lireActivationRegles } from '../preferences';
@@ -58,7 +65,12 @@ export interface EtatAssistant {
   /** Les réglages ont changé depuis la dernière vérification. */
   configurationModifiee: boolean;
   corrections: Record<number, Partial<LigneConvertie>>;
-  forcerDoublons: number[];
+  /** Lignes à importer quand même (doublons certains, transactions annulées). */
+  forcerLignes: number[];
+  /** Message discret (ex. corrections réinitialisées après un changement de réglage). */
+  avis: string | null;
+  /** Le format des dates est fixé par un profil, ou choisi explicitement par l'utilisateur. */
+  formatDateConfirme: boolean;
   autoriserReimport: boolean;
   activation: ActivationRegles;
   travail: Travail | null;
@@ -81,7 +93,9 @@ function etatInitial(activation: ActivationRegles = {}): EtatAssistant {
     analyse: null,
     configurationModifiee: false,
     corrections: {},
-    forcerDoublons: [],
+    forcerLignes: [],
+    avis: null,
+    formatDateConfirme: true,
     autoriserReimport: false,
     activation,
     travail: null,
@@ -107,7 +121,42 @@ export interface ActionsAssistant {
   profilEnregistre: (profil: ProfilImport) => void;
   recommencer: () => void;
   fermerErreur: () => void;
+  fermerAvis: () => void;
 }
+
+export const AVIS_CORRECTIONS_REINITIALISEES = 'Les corrections ont été réinitialisées : les réglages ont changé depuis.';
+
+/** Signature des réglages dont dépendent les corrections (numéros de ligne, valeurs converties). */
+function signatureReglages(e: EtatAssistant): string {
+  return JSON.stringify([e.configuration, e.indices]);
+}
+
+/**
+ * Revue #12 : une correction (« montant = 40 € » pour la ligne 7) ou un forçage n'a de sens que pour
+ * les réglages avec lesquels il a été fait. Si la lecture (lignes à ignorer : les numéros glissent),
+ * le profil, les colonnes ou la conversion changent, on les efface et on le dit.
+ */
+function proteger(avant: EtatAssistant, apres: EtatAssistant): EtatAssistant {
+  const avaitCorrections = Object.keys(avant.corrections).length > 0 || avant.forcerLignes.length > 0;
+  // Pas de fichier lu (« Recommencer ») : tout est déjà remis à zéro, rien à signaler.
+  if (!avaitCorrections || !apres.lecture) return apres;
+  const reglagesChanges = apres.lecture !== avant.lecture || signatureReglages(apres) !== signatureReglages(avant);
+  if (!reglagesChanges) return apres;
+  return { ...apres, corrections: {}, forcerLignes: [], avis: AVIS_CORRECTIONS_REINITIALISEES };
+}
+
+/**
+ * Revue #18 : dates à préciser (jour/mois ou mois/jour) avant de vérifier les lignes, ou `null`.
+ * Seulement sans profil et tant que l'utilisateur n'a pas choisi de format.
+ */
+export function formatDateAPreciser(etat: Pick<EtatAssistant, 'formatDateConfirme' | 'lecture' | 'indices'>): AmbiguiteDate | null {
+  if (etat.formatDateConfirme || !etat.lecture) return null;
+  const colonne = etat.indices.dateHeure ?? etat.indices.date;
+  if (colonne === undefined) return null;
+  return formatsDateAmbigus(etat.lecture.tableau.lignes.map((l) => l.cellules[colonne] ?? ''));
+}
+
+export const MESSAGE_FORMAT_DATE_A_PRECISER = 'Précisez d’abord le format des dates : jour/mois ou mois/jour (étape « Colonnes »).';
 
 /** Index des étapes, pour comparer leur ordre. */
 export const rangEtape = (etape: Etape) => ETAPES.findIndex((e) => e.id === etape);
@@ -119,7 +168,7 @@ export function useAssistantImport(): { etat: EtatAssistant; actions: ActionsAss
 
   const actions = useMemo<ActionsAssistant>(() => {
     const maj = (f: (e: EtatAssistant) => EtatAssistant): EtatAssistant => {
-      const suivant = f(courant.current);
+      const suivant = proteger(courant.current, f(courant.current));
       courant.current = suivant;
       setEtat(suivant);
       return suivant;
@@ -150,6 +199,8 @@ export function useAssistantImport(): { etat: EtatAssistant; actions: ActionsAss
           lecture: preparation.lecture,
           indices: preparation.mapping.indices,
           introuvables: preparation.mapping.introuvables,
+          // Un profil (choisi ou reconnu) fixe le format des dates ; sinon il peut rester à préciser.
+          formatDateConfirme: preparation.profil !== null,
         }));
       } catch (e) {
         if (n === jeton.current) echec(e);
@@ -160,13 +211,17 @@ export function useAssistantImport(): { etat: EtatAssistant; actions: ActionsAss
     const analyser = async (aller = true) => {
       const e = courant.current;
       if (!e.lecture || !e.configuration) return;
+      if (formatDateAPreciser(e)) {
+        maj((s) => ({ ...s, erreur: MESSAGE_FORMAT_DATE_A_PRECISER }));
+        return;
+      }
       const n = ++jeton.current;
       travail('Vérification des lignes…', 0);
       try {
         const analyse = await analyserImport(e.lecture.tableau, e.configuration, e.indices, {
           activation: e.activation,
           corrections: e.corrections,
-          forcerDoublons: new Set(e.forcerDoublons),
+          forcerLignes: new Set(e.forcerLignes),
           surProgression: (a) => {
             if (n === jeton.current) maj((s) => ({ ...s, travail: s.travail ? { ...s.travail, avancement: a } : s.travail }));
           },
@@ -220,13 +275,23 @@ export function useAssistantImport(): { etat: EtatAssistant; actions: ActionsAss
           return { ...e, indices, configuration: { ...e.configuration, mapping }, configurationModifiee: true, analyse: null };
         }),
       modifierConfiguration: (modifs) =>
-        maj((e) => (e.configuration ? { ...e, configuration: { ...e.configuration, ...modifs }, configurationModifiee: true, analyse: null } : e)),
+        maj((e) =>
+          e.configuration
+            ? {
+                ...e,
+                configuration: { ...e.configuration, ...modifs },
+                configurationModifiee: true,
+                analyse: null,
+                formatDateConfirme: e.formatDateConfirme || modifs.formatDate !== undefined,
+              }
+            : e,
+        ),
       verifier: () => analyser(true),
       appliquerCorrections: async (corrections) => {
         maj((e) => {
           const suivantes = { ...e.corrections };
           for (const [numero, modifs] of Object.entries(corrections)) suivantes[Number(numero)] = { ...suivantes[Number(numero)], ...modifs };
-          return { ...e, corrections: suivantes };
+          return { ...e, corrections: suivantes, avis: null };
         });
         await analyser(false);
       },
@@ -241,7 +306,8 @@ export function useAssistantImport(): { etat: EtatAssistant; actions: ActionsAss
       basculerForcage: async (numero) => {
         maj((e) => ({
           ...e,
-          forcerDoublons: e.forcerDoublons.includes(numero) ? e.forcerDoublons.filter((n) => n !== numero) : [...e.forcerDoublons, numero],
+          forcerLignes: e.forcerLignes.includes(numero) ? e.forcerLignes.filter((n) => n !== numero) : [...e.forcerLignes, numero],
+          avis: null,
         }));
         await analyser(false);
       },
@@ -268,12 +334,13 @@ export function useAssistantImport(): { etat: EtatAssistant; actions: ActionsAss
           echec(err);
         }
       },
-      profilEnregistre: (profil) => maj((e) => ({ ...e, profil, choixProfil: profil.id, profilReconnu: false })),
+      profilEnregistre: (profil) => maj((e) => ({ ...e, profil, choixProfil: profil.id, profilReconnu: false, formatDateConfirme: true })),
       recommencer: () => {
         jeton.current++;
         maj((e) => ({ ...etatInitial(e.activation), choixProfil: e.choixProfil }));
       },
       fermerErreur: () => maj((e) => ({ ...e, erreur: null })),
+      fermerAvis: () => maj((e) => ({ ...e, avis: null })),
     };
   }, []);
 

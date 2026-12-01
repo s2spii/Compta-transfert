@@ -1,6 +1,7 @@
 /**
  * Étape 4 : vérification ligne par ligne (statut, messages, corrections proposées), filtres par
- * statut, doublons certains à importer quand même, règles activables, puis import en brouillon.
+ * statut, doublons certains et transactions annulées à importer quand même, règles activables,
+ * puis import en brouillon. Un problème général (fichier illisible, réglage manquant) bloque l'import.
  */
 import { useState } from 'react';
 import { formaterDateHeure } from '@/domaine/dates';
@@ -93,7 +94,7 @@ export function EtapeVerification({ etat, actions }: ProprietesEtapeVerification
   const bloqueParReimport = deja.length > 0 && !etat.autoriserReimport;
   const groupes = groupesCorrections(analyse.lignes);
   const actives = new Set(reglesActives(etat.activation).map((r) => r.code));
-  const forcees = new Set(etat.forcerDoublons);
+  const forcees = new Set(etat.forcerLignes);
 
   const changerFiltre = (f: Filtre) => {
     setFiltre(f);
@@ -135,8 +136,13 @@ export function EtapeVerification({ etat, actions }: ProprietesEtapeVerification
 
   return (
     <div className="flex flex-col gap-4">
+      {etat.avis ? (
+        <Bandeau ton="info" role="status" onFermer={actions.fermerAvis}>
+          {etat.avis}
+        </Bandeau>
+      ) : null}
       {analyse.problemesGeneraux.length > 0 ? (
-        <Bandeau ton="critique" titre="Réglages incomplets">
+        <Bandeau ton="critique" titre="Import impossible pour l’instant" role="alert">
           <ul className="list-disc pl-5">
             {analyse.problemesGeneraux.map((p) => (
               <li key={p}>{p}</li>
@@ -160,7 +166,9 @@ export function EtapeVerification({ etat, actions }: ProprietesEtapeVerification
           <p aria-live="polite">
             <strong className="chiffres">{formaterNombre(resume.aImporter)}</strong> ligne{resume.aImporter > 1 ? 's' : ''} sur{' '}
             <span className="chiffres">{formaterNombre(resume.total)}</span> {resume.aImporter > 1 ? 'seront importées' : 'sera importée'} en brouillon.
-            {resume.doublonsProbables > 0 ? ` Dont ${pluriel(resume.doublonsProbables, 'doublon probable', 'doublons probables')} à vérifier.` : ''}
+            {resume.doublonsProbables + resume.forcees > 0
+              ? ` Dont ${pluriel(resume.doublonsProbables + resume.forcees, 'doublon possible', 'doublons possibles')} : ${resume.doublonsProbables + resume.forcees > 1 ? 'ils resteront' : 'il restera'} en brouillon à la validation du lot, à vérifier un par un.`
+              : ''}
           </p>
 
           {groupes.length > 0 ? (
@@ -214,13 +222,19 @@ export function EtapeVerification({ etat, actions }: ProprietesEtapeVerification
             <div className="flex flex-col pb-2">
               <p className="mb-1 text-sm text-encre-douce">Les contrôles indispensables (date, montant, type, opérateur, journée clôturée…) restent toujours actifs.</p>
               {REGLES.filter((r) => r.desactivable).map((r) => (
-                <CaseACocher
-                  key={r.code}
-                  libelle={`${r.libelle} (${r.niveau === 'erreur' ? 'erreur' : 'avertissement'})`}
-                  coche={actives.has(r.code)}
-                  disabled={occupe}
-                  onChange={(active) => void actions.modifierActivation(r.code, active)}
-                />
+                <div key={r.code}>
+                  <CaseACocher
+                    libelle={`${r.libelle} (${r.niveau === 'erreur' ? 'erreur' : 'avertissement'})`}
+                    coche={actives.has(r.code)}
+                    disabled={occupe}
+                    onChange={(active) => void actions.modifierActivation(r.code, active)}
+                  />
+                  {!actives.has(r.code) && r.avertissementDesactivation ? (
+                    <p className="mb-2 ml-8 text-sm font-semibold text-attention" role="status">
+                      {r.avertissementDesactivation}
+                    </p>
+                  ) : null}
+                </div>
               ))}
             </div>
           </details>
@@ -246,7 +260,8 @@ export function EtapeVerification({ etat, actions }: ProprietesEtapeVerification
 }
 
 function DetailsLigne({ ligne, forcee, occupe, actions }: { ligne: LigneAnalysee; forcee: boolean; occupe: boolean; actions: ActionsAssistant }) {
-  const doublonFort = ligne.doublon?.niveau === 'fort';
+  // « Importer quand même » : doublon certain, ou transaction annulée (ignorée par défaut).
+  const forcable = ligne.doublon?.niveau === 'fort' || ligne.problemes.some((p) => p.code === 'transaction_annulee');
   if (ligne.problemes.length === 0 && !ligne.corrigee) return <span className="text-encre-douce">—</span>;
   return (
     <div className="flex flex-col gap-1.5 text-left text-sm">
@@ -281,7 +296,7 @@ function DetailsLigne({ ligne, forcee, occupe, actions }: { ligne: LigneAnalysee
           </Bouton>
         </p>
       ) : null}
-      {doublonFort ? (
+      {forcable ? (
         <CaseACocher libelle="Importer quand même" coche={forcee} disabled={occupe} onChange={() => void actions.basculerForcage(ligne.numero)} />
       ) : null}
     </div>

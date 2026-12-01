@@ -28,7 +28,7 @@ const profil: DefinitionProfilPredefini = {
   },
   formatDate: 'dd/MM/yyyy HH:mm|yyyy-MM-dd HH:mm',
   separateurDecimal: 'auto',
-  valeursType: { ENVOI: ['Send', 'Sent', 'Envoi'], RECEPTION: ['Payout', 'Paid', 'Pay', 'Paiement', 'Réception'] },
+  valeursType: { ENVOI: ['Send', 'Sent', 'Envoi'], RECEPTION: ['Payout', 'Pay', 'Paiement', 'Réception'] },
   typeSelonSigne: false,
   valeursParDefaut: { devise: 'EUR' },
   version: 1,

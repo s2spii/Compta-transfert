@@ -72,6 +72,31 @@ describe('règles', () => {
     expect(verifier('ligne_total', ligne())).toEqual([]);
   });
 
+  it('ligne_total : une vraie ligne à la date mal formée n’est pas prise pour un total (revue #11)', () => {
+    // Client « Total Energies », date illisible : c'est une ligne normale (en erreur), pas un total.
+    const l = ligne({
+      cellules: ['2/12/26 9h', 'Envoi', '450,00', 'Total Energies'],
+      valeursLues: { dateHeure: '2/12/26 9h', type: 'Envoi', montant: '450,00', client: 'Total Energies' },
+      erreurs: { dateHeure: 'Date illisible : « 2/12/26 9h »' },
+      convertie: { dateHeure: undefined, client: 'Total Energies' },
+    });
+    expect(verifier('ligne_total', l)).toEqual([]);
+    // Même client en première colonne, date valide : ligne normale.
+    const premiere = ligne({ cellules: ['Total Energies', '30/11/2026 11:00', '450,00'], valeursLues: { client: 'Total Energies', dateHeure: '30/11/2026 11:00', montant: '450,00' } });
+    expect(verifier('ligne_total', premiere)).toEqual([]);
+  });
+
+  it('ligne_total : date vide, ou première cellule « Total »/« Sous-total » hors champ texte (revue #11)', () => {
+    const sansDate = ligne({ cellules: ['', 'Total WU', '1 234,00', ''], valeursLues: { type: 'Total WU', montant: '1 234,00' }, convertie: { dateHeure: undefined } });
+    expect(verifier('ligne_total', sansDate)[0]).toMatchObject({ ignorer: true });
+    const sousTotalDate = ligne({
+      cellules: ['Sous-total', '30/11/2026', '', '575,00'],
+      valeursLues: { dateHeure: '30/11/2026', montant: '575,00' },
+      convertie: { dateHeure: new Date(2026, 10, 30).toISOString() },
+    });
+    expect(verifier('ligne_total', sousTotalDate)[0]).toMatchObject({ ignorer: true });
+  });
+
   it('date_valide : reprend le message de conversion', () => {
     const [p] = verifier('date_valide', ligne({ erreurs: { dateHeure: 'Date illisible : « x »' }, convertie: { dateHeure: undefined } }));
     expect(p).toMatchObject({ niveau: 'erreur', message: 'Date illisible : « x »', champ: 'dateHeure' });
@@ -153,10 +178,45 @@ describe('règles', () => {
     expect(p?.correction?.libelle).toMatch(/Rouvrez la journée/);
   });
 
-  it('colonnes_incoherentes : avertit si le nombre de cellules diffère de l’en-tête', () => {
-    expect(verifier('colonnes_incoherentes', ligne({ cellules: ['a', 'b', 'c'] }))[0]?.message).toBe(
-      'La ligne compte 3 cellules au lieu de 4 : vérifiez le séparateur ou les guillemets.',
-    );
+  it('colonnes_incoherentes : ERREUR si le nombre de cellules diffère de l’en-tête (revue #3)', () => {
+    const [p] = verifier('colonnes_incoherentes', ligne({ cellules: ['a', 'b', 'c'] }));
+    expect(p).toMatchObject({ niveau: 'erreur' });
+    expect(p?.message).toBe('La ligne compte 3 cellules au lieu de 4 : les valeurs risquent d’être décalées. Vérifiez le séparateur ou les guillemets.');
+    // « 150,50 » coupé en deux par un séparateur virgule : les cellules suivantes sont décalées.
+    expect(verifier('colonnes_incoherentes', ligne({ cellules: ['30/11/2026 11:00', 'Envoi', '150', '50', '1234567890'] }))[0]?.niveau).toBe('erreur');
+    // Cellules vides en trop à la fin (séparateur final) : rien n'est décalé.
+    expect(verifier('colonnes_incoherentes', ligne({ cellules: ['30/11/2026 11:00', 'Envoi', '150,00', '1234567890', '', ' '] }))).toEqual([]);
+  });
+
+  it('colonnes_incoherentes : désactivable seulement explicitement, avec un avertissement (revue #3)', () => {
+    const regle = REGLES.find((r) => r.code === 'colonnes_incoherentes');
+    expect(regle).toMatchObject({ niveau: 'erreur', desactivable: true, activeParDefaut: true });
+    expect(regle?.avertissementDesactivation).toMatch(/décalées/);
+    expect(reglesActives().map((r) => r.code)).toContain('colonnes_incoherentes');
+  });
+
+  it('transaction_annulee : ignore (par défaut) une transaction annulée, remboursée ou refusée (revue #6)', () => {
+    for (const valeurs of [{ statut: 'Annulée' }, { statut: 'CANCELLED' }, { statut: 'Remboursé' }, { statut: 'Refunded' }, { statut: 'Refusé' }, { statut: 'Void' }, { type: 'Refund' }, { type: 'Cancel' }]) {
+      const [p] = verifier('transaction_annulee', ligne({ valeurs: { ...ligne().valeurs, ...valeurs }, valeursLues: { ...ligne().valeursLues, ...valeurs } }));
+      expect(p, JSON.stringify(valeurs)).toMatchObject({ code: 'transaction_annulee', ignorer: true });
+      expect(p?.message).toMatch(/annulée, remboursée ou refusée/);
+    }
+    for (const statut of ['Payé', 'Paid', 'Disponible', 'Envoyé', 'Reversement commission']) {
+      expect(verifier('transaction_annulee', ligne({ valeurs: { ...ligne().valeurs, statut }, valeursLues: { ...ligne().valeursLues, statut } })), statut).toEqual([]);
+    }
+    expect(REGLES.find((r) => r.code === 'transaction_annulee')).toMatchObject({ desactivable: true, activeParDefaut: true });
+  });
+
+  it('saut_de_ligne : un saut de ligne dans un champ clé met la ligne en erreur (revue #2)', () => {
+    for (const champ of ['dateHeure', 'montant', 'operateur', 'type', 'client', 'mtcn'] as const) {
+      const valeursLues = { ...ligne().valeursLues, [champ]: 'Dupont\n01/12/2026 11:00;WU' };
+      const [p] = verifier('saut_de_ligne', ligne({ valeursLues }));
+      expect(p, champ).toMatchObject({ code: 'saut_de_ligne', niveau: 'erreur' });
+      expect(p?.message).toMatch(/^Saut de ligne dans la cellule/);
+    }
+    // Un commentaire sur plusieurs lignes reste permis.
+    expect(verifier('saut_de_ligne', ligne({ valeursLues: { ...ligne().valeursLues, commentaire: 'ligne 1\nligne 2' } }))).toEqual([]);
+    expect(REGLES.find((r) => r.code === 'saut_de_ligne')?.desactivable).toBe(false);
   });
 
   it('reference_alteree : repère une référence transformée par un tableur', () => {

@@ -26,6 +26,13 @@ describe('reconnaitreType', () => {
     expect(reconnaitreType('SEND', valeurs)).toBe('ENVOI');
     expect(reconnaitreType('Inconnu', valeurs)).toBeNull();
   });
+
+  it('« Payé » / « Paid » sont des statuts, pas des types : ils ne sont pas reconnus d’office (revue #6)', () => {
+    const vides = { ENVOI: [], RECEPTION: [] };
+    for (const v of ['Payé', 'paye', 'Paid', 'PAID']) expect(reconnaitreType(v, vides), v).toBeNull();
+    // Un profil peut toujours les déclarer explicitement.
+    expect(reconnaitreType('Paid', { ENVOI: [], RECEPTION: ['Paid'] })).toBe('RECEPTION');
+  });
 });
 
 describe('reconnaitreOperateur', () => {
@@ -105,6 +112,35 @@ describe('convertirValeurs', () => {
     expect(r.convertie.montantCentimes).toBe(123);
   });
 
+  describe('séparateur décimal automatique (revue #4)', () => {
+    const ligne = (montant: string, frais?: string) => ({ dateHeure: '01/12/2026 10:00', type: 'Envoi', montant, ...(frais ? { frais } : {}) });
+
+    it('ne devine pas un montant ambigu (« 1,500 », « 1.500 ») sans indice dans la colonne', () => {
+      for (const montant of ['1,500', '1.500']) {
+        const r = convertirValeurs(ligne(montant), config());
+        expect(r.convertie.montantCentimes, montant).toBeUndefined();
+        expect(r.erreurs.montantCentimes).toMatch(/^Montant ambigu : « 1.500 » se lit 1,50\s€ ou 1\s500,00\s€/u);
+      }
+      expect(convertirValeurs(ligne('2,000', '1.500'), config()).erreurs.fraisCentimes).toMatch(/^Frais ambigus/);
+    });
+
+    it('lit les montants avec le séparateur déduit de la colonne', () => {
+      expect(convertirValeurs(ligne('1,500'), config(), { separateursDecimaux: { montant: ',' } }).convertie.montantCentimes).toBe(150);
+      expect(convertirValeurs(ligne('1.500'), config(), { separateursDecimaux: { montant: ',' } }).convertie.montantCentimes).toBe(150_000);
+      expect(convertirValeurs(ligne('1,500'), config(), { separateursDecimaux: { montant: '.' } }).convertie.montantCentimes).toBe(150_000);
+    });
+
+    it('les montants non ambigus restent lus normalement', () => {
+      expect(convertirValeurs(ligne('12,34'), config()).convertie.montantCentimes).toBe(1_234);
+      expect(convertirValeurs(ligne('1 500'), config()).convertie.montantCentimes).toBe(150_000);
+    });
+
+    it('un séparateur imposé par le profil n’est jamais ambigu', () => {
+      expect(convertirValeurs(ligne('1.500'), config({ separateurDecimal: ',' })).convertie.montantCentimes).toBe(150_000);
+      expect(convertirValeurs(ligne('1,500'), config({ separateurDecimal: '.' }), { separateursDecimaux: { montant: ',' } }).convertie.montantCentimes).toBe(150_000);
+    });
+  });
+
   it('signale un montant illisible ou absent', () => {
     expect(convertirValeurs({ dateHeure: '01/12/2026 10:00', type: 'Envoi', montant: 'abc' }, config()).erreurs.montantCentimes).toBe('Montant invalide : « abc »');
     expect(convertirValeurs({ dateHeure: '01/12/2026 10:00', type: 'Envoi' }, config()).erreurs.montantCentimes).toBe('Montant absent');
@@ -120,6 +156,17 @@ describe('convertirValeurs', () => {
     expect(convertirValeurs({ dateHeure: '01/12/2026 10:00', montant: '-50,00' }, c).convertie).toMatchObject({ type: 'RECEPTION', montantCentimes: 5_000 });
     expect(convertirValeurs({ dateHeure: '01/12/2026 10:00', montant: '50,00' }, c).convertie).toMatchObject({ type: 'ENVOI', montantCentimes: 5_000 });
     expect(convertirValeurs({ dateHeure: '01/12/2026 10:00', montant: '50,00', type: 'Paiement' }, c).convertie.type).toBe('RECEPTION');
+  });
+
+  it('type selon le signe : une valeur de type non reconnue reste une erreur (revue #5)', () => {
+    const c = config({ typeSelonSigne: true });
+    for (const type of ['Refund', 'Change', 'Annulé']) {
+      const r = convertirValeurs({ dateHeure: '01/12/2026 10:00', montant: '100,00', type }, c);
+      expect(r.erreurs.type, type).toBe(`Type inconnu : « ${type} »`);
+      expect(r.convertie.type).toBeUndefined();
+    }
+    // Cellule de type vide : le signe décide.
+    expect(convertirValeurs({ dateHeure: '01/12/2026 10:00', montant: '100,00' }, c).convertie.type).toBe('ENVOI');
   });
 
   it('signale un type inconnu ou absent', () => {

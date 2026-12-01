@@ -3,8 +3,10 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { db, viderBase } from '@/donnees/db';
 import { ErreurEtatInvalide, ErreurJourneeCloturee } from '@/donnees/erreurs';
 import { cloturerJournee } from '@/donnees/journees';
-import { listerOperations } from '@/donnees/operations';
-import { analyserFichier, annulerImport, importerEnBrouillon, validerImport, type FichierSource } from './importeur';
+import { listerOperations, listerOperationsValidees } from '@/donnees/operations';
+import { calculerBalances } from '@/domaine/calculs/balances';
+import { lireParametres } from '@/donnees/parametres';
+import { analyserFichier, annulerImport, apercuValidationImport, importerEnBrouillon, validerImport, type FichierSource } from './importeur';
 import { lireOctets } from './lecture/lecture';
 import { PROFILS_PREDEFINIS } from './profils/registre';
 import type { ConfigurationImport } from './types';
@@ -84,7 +86,7 @@ describe('importeur — de bout en bout', () => {
     expect(second.lotsExistants).toHaveLength(1);
     expect(second.analyse.resume).toMatchObject({ aImporter: 0, doublons: 3 });
 
-    const forcees = await analyserFichier(fichier(), generique, { maintenant, forcerDoublons: new Set([2]) });
+    const forcees = await analyserFichier(fichier(), generique, { maintenant, forcerLignes: new Set([2]) });
     await expect(importerEnBrouillon({ fichier: fichier(), empreinte: forcees.empreinte, profilId: null, analyse: forcees.analyse })).rejects.toThrow(
       /déjà été importé/,
     );
@@ -124,6 +126,65 @@ describe('importeur — de bout en bout', () => {
   it('refuse un import sans aucune ligne à importer', async () => {
     const r = await analyser(fichier('Date;Montant\n01/01/2026;abc'));
     await expect(importerEnBrouillon({ fichier: fichier(), empreinte: r.empreinte, profilId: null, analyse: r.analyse })).rejects.toBeInstanceOf(ErreurEtatInvalide);
+  });
+
+  it('refuse d’importer un fichier au guillemet non refermé, même si des lignes semblent prêtes (revue #2)', async () => {
+    const texte = 'Date;Heure;Opérateur;Type;Montant;Client\n29/11/2026;10:00;WU;Envoi;100,00;Martin\n29/11/2026;11:00;WU;Envoi;200,00;"Dupont\n29/11/2026;12:00;WU;Envoi;300,00;Durand\n';
+    const r = await analyser(fichier(texte));
+    expect(r.analyse.resume.aImporter).toBe(1);
+    expect(r.analyse.problemesGeneraux[0]).toMatch(/^Guillemet non refermé à la ligne 3 du fichier/);
+    await expect(importerEnBrouillon({ fichier: fichier(texte), empreinte: r.empreinte, profilId: null, analyse: r.analyse })).rejects.toThrow(/Guillemet non refermé/);
+    expect(await db.importLots.count()).toBe(0);
+  });
+
+  describe('réimport d’un fichier corrigé (revue #1)', () => {
+    const entete = 'Date;Heure;Opérateur;Type;Montant\n';
+    const v1 = `${entete}29/11/2026;10:00;WU;Envoi;100,00\n29/11/2026;10:30;WU;Envoi;200,00\n29/11/2026;11:00;WU;Envoi;abc\n`;
+
+    async function importerEtValider(texte: string, nom: string) {
+      const r = await analyser(fichier(texte, nom));
+      const { lot } = await importerEnBrouillon({ fichier: fichier(texte, nom), empreinte: r.empreinte, profilId: generique.id, analyse: r.analyse });
+      return { analyse: r.analyse, validation: await validerImport(lot.id) };
+    }
+
+    async function balanceWu() {
+      const ops = await listerOperationsValidees();
+      return calculerBalances(ops, [], await lireParametres()).parOperateurCentimes.WU;
+    }
+
+    it('les lignes déjà validées et strictement identiques sont des doublons certains : elles ne sont pas recomptées', async () => {
+      await importerEtValider(v1, 'v1.csv');
+      const v2 = `${entete}29/11/2026;10:00;WU;Envoi;100,00\n29/11/2026;10:30;WU;Envoi;200,00\n29/11/2026;11:00;WU;Envoi;300,00\n`;
+      const { analyse, validation } = await importerEtValider(v2, 'v2.csv');
+      expect(analyse.lignes.map((l) => l.statut)).toEqual(['doublon', 'doublon', 'ok']);
+      expect(validation.nombreOperations).toBe(1);
+      expect(await listerOperationsValidees()).toHaveLength(3);
+      expect(await balanceWu()).toBe(60_000);
+    });
+
+    it('un doublon probable (heure corrigée) est importé marqué et reste en brouillon à la validation du lot', async () => {
+      await importerEtValider(v1, 'v1.csv');
+      const v2 = `${entete}29/11/2026;10:00;WU;Envoi;100,00\n29/11/2026;10:34;WU;Envoi;200,00\n29/11/2026;11:00;WU;Envoi;300,00\n`;
+      const { analyse, validation } = await importerEtValider(v2, 'v2.csv');
+      expect(analyse.lignes.map((l) => l.statut)).toEqual(['doublon', 'avertissement', 'ok']);
+      expect(validation.nombreOperations).toBe(1);
+      expect(validation.enBrouillon).toHaveLength(1);
+      expect(validation.enBrouillon[0]?.operation).toMatchObject({ statut: 'brouillon', montantCentimes: 20_000 });
+      expect(validation.enBrouillon[0]?.operation.doublonPotentielDe).toBe(validation.enBrouillon[0]?.doublons[0]?.id);
+      expect(await balanceWu()).toBe(60_000);
+    });
+
+    it('un doublon certain forcé est importé marqué : il n’est validé que nommément', async () => {
+      await importerEtValider(v1, 'v1.csv');
+      const v2 = `${entete}29/11/2026;10:00;WU;Envoi;100,00\n`;
+      const r = await analyserFichier(fichier(v2, 'v2.csv'), generique, { maintenant, forcerLignes: new Set([2]) });
+      const { lot, operations } = await importerEnBrouillon({ fichier: fichier(v2, 'v2.csv'), empreinte: r.empreinte, profilId: null, analyse: r.analyse });
+      expect(operations[0]?.doublonPotentielDe).toBe(r.analyse.lignes[0]?.doublon?.operations[0]?.id);
+      const apercu = await apercuValidationImport(lot.id);
+      expect(apercu.enAttente).toHaveLength(1);
+      const validation = await validerImport(lot.id, { validerAussi: { [operations[0]!.id]: apercu.enAttente[0]!.doublons.map((d) => d.id) } });
+      expect(validation.nombreOperations).toBe(1);
+    });
   });
 
   it('un doublon probable avec une opération en base est importé en brouillon', async () => {

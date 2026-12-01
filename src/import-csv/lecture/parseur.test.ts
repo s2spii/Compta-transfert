@@ -59,9 +59,27 @@ describe('analyserCsv', () => {
     expect(t.nombreColonnes).toBe(2);
   });
 
-  it('signale un guillemet non refermé', async () => {
-    const t = await analyserCsv('Date;Montant\n01/12/2026;"150,00\n', { separateur: ';' });
-    expect(t.avertissements.length).toBeGreaterThan(0);
+  it('un guillemet non refermé est une ERREUR bloquante qui donne la ligne (revue #2)', async () => {
+    const texte = 'Date;Opérateur;Type;Montant;Client\n01/12/2026 10:00;WU;Envoi;100,00;"Dupont\n01/12/2026 11:00;WU;Envoi;200,00;Martin\n01/12/2026 12:00;WU;Envoi;300,00;Durand\n';
+    const t = await analyserCsv(texte, { separateur: ';' });
+    expect(t.erreurs).toEqual([
+      'Guillemet non refermé à la ligne 2 du fichier : la suite du fichier (2 lignes) a été lue comme une seule cellule. Corrigez le fichier (ajoutez ou retirez le guillemet), puis déposez-le à nouveau.',
+    ]);
+  });
+
+  it('un guillemet mal placé est aussi une erreur bloquante (revue #2)', async () => {
+    const t = await analyserCsv('Date;Montant\n01/12/2026;150\n02/12/2026;"80"x\n', { separateur: ';' });
+    expect(t.erreurs[0]).toMatch(/^Guillemet mal placé à la ligne 3 du fichier/);
+  });
+
+  it('des fins de ligne mélangées (CRLF et LF) ne fusionnent pas deux lignes (revue #2)', async () => {
+    const t = await analyserCsv('Date;Montant\r\n01/12/2026;150,00\n02/12/2026;80,00\r\n03/12/2026;10,00', { separateur: ';' });
+    expect(t.erreurs).toEqual([]);
+    expect(t.lignes).toEqual([
+      { numero: 2, cellules: ['01/12/2026', '150,00'] },
+      { numero: 3, cellules: ['02/12/2026', '80,00'] },
+      { numero: 4, cellules: ['03/12/2026', '10,00'] },
+    ]);
   });
 
   it('un texte vide donne un tableau vide', async () => {

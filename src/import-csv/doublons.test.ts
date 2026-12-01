@@ -38,6 +38,36 @@ describe('DetecteurDoublons — par rapport à la base', () => {
     expect(r?.message).toBe('Doublon probable : même montant et même type qu’une opération déjà enregistrée le 30/11/2026 11:07 (moins de 10 min d’écart).');
   });
 
+  describe('ligne strictement identique à une opération enregistrée (revue #1)', () => {
+    it('même opérateur, type, montant et même minute, sans MTCN ni référence : doublon CERTAIN', () => {
+      const existante = fabriquerOperation({ dateHeure: '2026-11-30T10:00:00.000Z', montantCentimes: 15_000, client: 'Client A' });
+      const d = new DetecteurDoublons([existante], parametres);
+      for (const dateHeure of ['2026-11-30T10:00:00.000Z', '2026-11-30T10:00:42.000Z']) {
+        const r = d.verifier(candidat({ dateHeure, client: 'client a' }));
+        expect(r, dateHeure).toMatchObject({ niveau: 'fort', source: 'base' });
+        expect(r?.operations.map((o) => o.id)).toEqual([existante.id]);
+        expect(sansEspaces(r?.message)).toBe(
+          'Doublon certain : ligne identique à une opération déjà enregistrée (30/11/2026 11:00, envoi de 150,00 €) : même opérateur, type, montant, date et heure.',
+        );
+      }
+    });
+
+    it('reste un doublon PROBABLE si l’heure diffère d’une minute, ou si MTCN, référence ou client se contredisent', () => {
+      const existante = fabriquerOperation({ dateHeure: '2026-11-30T10:00:00.000Z', montantCentimes: 15_000, client: 'Client A' });
+      const d = new DetecteurDoublons([existante], parametres);
+      expect(d.verifier(candidat({ dateHeure: '2026-11-30T10:01:00.000Z' }))?.niveau).toBe('probable');
+      expect(d.verifier(candidat({ client: 'Client B' }))?.niveau).toBe('probable');
+      const avecMtcn = new DetecteurDoublons([fabriquerOperation({ dateHeure: '2026-11-30T10:00:00.000Z', montantCentimes: 15_000, mtcn: '111' })], parametres);
+      expect(avecMtcn.verifier(candidat({ mtcn: '222' }))?.niveau).toBe('probable');
+    });
+
+    it('deux lignes identiques DANS le même fichier restent un doublon probable (deux clients peuvent envoyer la même somme)', () => {
+      const d = new DetecteurDoublons([], parametres);
+      d.enregistrer(candidat({ numero: 2 }));
+      expect(d.verifier(candidat({ numero: 3 }))).toMatchObject({ niveau: 'probable', source: 'fichier', lignes: [2] });
+    });
+  });
+
   it('pas de doublon hors fenêtre, pour un autre opérateur, ou avec une opération supprimée ou annulée', () => {
     const d = new DetecteurDoublons(
       [

@@ -17,7 +17,8 @@ export const LIBELLES_CHAMPS_IMPORT: Readonly<Record<ChampImport, string>> = {
   mtcn: 'MTCN',
   client: 'Client',
   commentaire: 'Commentaire',
+  statut: 'Statut (payée, annulée…)',
 };
 
 /** Champs facultatifs, dans l'ordre d'affichage. */
-export const CHAMPS_FACULTATIFS: readonly ChampImport[] = ['frais', 'commission', 'devise', 'mtcn', 'reference', 'client', 'commentaire'];
+export const CHAMPS_FACULTATIFS: readonly ChampImport[] = ['frais', 'commission', 'devise', 'mtcn', 'reference', 'client', 'commentaire', 'statut'];

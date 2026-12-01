@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { viderBase } from '@/donnees/db';
 import { listerLots } from '@/donnees/importLots';
 import { listerProfils } from '@/donnees/profilsImport';
+import { analyserFichier, importerEnBrouillon, validerImport } from '@/import-csv/importeur';
+import { PROFILS_PREDEFINIS } from '@/import-csv/profils/registre';
 import { FournisseurToasts } from '@/ui/Toasts';
 import PageImports from './index';
 import PageProfilsImport from './Profils';
@@ -118,6 +120,39 @@ describe('assistant d’import', () => {
     expect(await screen.findByText('Profil « MoneyGram boutique » enregistré')).toBeInTheDocument();
     const [profil] = await listerProfils();
     expect(profil).toMatchObject({ nom: 'MoneyGram boutique', operateur: 'MG', mapping: { date: 'Jour', montant: 'Somme', type: 'Sens' } });
+  });
+
+  it('réimport d’un relevé corrigé : la validation du lot laisse le doublon probable en brouillon et le dit (revue #1)', async () => {
+    // Version 1 importée et validée.
+    const v1 = new Uint8Array(echantillon('exemple-reimport-corrige-v1.csv'));
+    const generique = PROFILS_PREDEFINIS.find((p) => p.id === 'predefini-generique-fr')!;
+    const r1 = await analyserFichier({ nom: 'v1.csv', tailleOctets: v1.byteLength, octets: v1 }, generique);
+    const { lot } = await importerEnBrouillon({ fichier: { nom: 'v1.csv', tailleOctets: v1.byteLength }, empreinte: r1.empreinte, profilId: generique.id, analyse: r1.analyse });
+    await validerImport(lot.id);
+
+    const utilisateur = userEvent.setup();
+    afficher();
+    await deposer(echantillon('exemple-reimport-corrige-v2.csv'), 'exemple-reimport-corrige-v2.csv');
+    await utilisateur.click(await screen.findByRole('button', { name: /Continuer : choisir les colonnes/ }));
+    await utilisateur.click(await screen.findByRole('button', { name: /Vérifier les 5 lignes/ }));
+    expect(await screen.findByRole('heading', { name: '4. Vérifiez les lignes' })).toBeInTheDocument();
+    expect(screen.getByText(/ligne.*sur/).textContent).toMatch(
+      /3 lignes sur 5 seront importées en brouillon\. Dont 1 doublon possible : il restera en brouillon à la validation du lot, à vérifier un par un\./,
+    );
+    await utilisateur.click(screen.getByRole('button', { name: 'Importer 3 opérations en brouillon' }));
+    expect(await screen.findByRole('heading', { name: '5. Import enregistré en brouillon' })).toBeInTheDocument();
+
+    await utilisateur.click(screen.getByRole('button', { name: 'Valider définitivement' }));
+    const dialogue = await screen.findByRole('dialog', { name: 'Valider définitivement cet import ?' });
+    expect(await within(dialogue).findByText(/2 opérations deviendront validées/)).toBeInTheDocument();
+    expect(within(dialogue).getByText(/1 opération restera en brouillon/)).toBeInTheDocument();
+    expect(within(dialogue).getByText(/Ligne 5/)).toBeInTheDocument();
+    expect(within(dialogue).getByRole('checkbox', { name: /Valider aussi cette opération/ })).not.toBeChecked();
+    await utilisateur.click(within(dialogue).getByRole('button', { name: 'Valider définitivement' }));
+    expect(await screen.findByText('Import validé : 2 opérations validées, 1 laissée en brouillon (doublon possible)')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Import validé définitivement' })).toBeInTheDocument();
+    expect(await screen.findByText(/1 opération de cet import reste en brouillon/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Valider l’opération de la ligne 5/ })).toBeInTheDocument();
   });
 
   it('l’historique affiche un état vide puis les lots', async () => {

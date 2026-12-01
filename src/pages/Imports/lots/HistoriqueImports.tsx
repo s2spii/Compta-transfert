@@ -15,7 +15,7 @@ import { EtatVide, Squelette } from '@/ui/Etats';
 import { IconeImport } from '@/ui/icones';
 import { Tableau } from '@/ui/Tableau';
 import { useProfilsDisponibles } from '../hooks';
-import { ActionsLot, RapportLot, ResumeLot } from './Lot';
+import { ActionsLot, BrouillonsRestants, RapportLot, ResumeLot } from './Lot';
 
 export function HistoriqueImports({ onNouvelImport }: { onNouvelImport: () => void }) {
   const lots = useLotsImport();
@@ -94,6 +94,7 @@ export function HistoriqueImports({ onNouvelImport }: { onNouvelImport: () => vo
         {lotOuvert ? (
           <div className="flex flex-col gap-5">
             <ResumeLot lot={lotOuvert} nomProfil={nomProfil(lotOuvert)} />
+            <BrouillonsRestants lot={lotOuvert} />
             <ActionsLot lot={lotOuvert} compact />
             <RapportLot lot={lotOuvert} />
           </div>

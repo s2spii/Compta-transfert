@@ -16,8 +16,12 @@ import { convertirValeurs } from './conversion';
 import { DetecteurDoublons, type ResultatDoublonLigne } from './doublons';
 import { rendreLaMain, TAILLE_TRANCHE, type TableauCsv } from './lecture/parseur';
 import { extraireValeurs, type IndicesMapping } from './mapping';
+import { deduireSeparateursDecimaux } from './separateurDecimal';
 import type { ConfigurationImport, ContexteValidation, LigneATraiter, LigneConvertie, ProblemeLigne } from './types';
 import { reglesActives, validerLigne, type ActivationRegles } from './validation/regles';
+
+/** Règle des transactions annulées : la seule ligne « ignorée » que l'utilisateur peut forcer. */
+const CODE_ANNULEE = 'transaction_annulee';
 
 /** Statut d'une ligne dans l'assistant (plus fin que celui du rapport enregistré). */
 export type StatutLigneAnalyse = 'ok' | 'avertissement' | 'erreur' | 'doublon' | 'ignoree';
@@ -46,7 +50,7 @@ export interface LigneAnalysee extends LignePreparee {
   statut: StatutLigneAnalyse;
   /** La ligne sera écrite dans le lot (prête, à vérifier, ou doublon forcé). */
   aImporter: boolean;
-  /** Doublon certain importé malgré tout, à la demande de l'utilisateur. */
+  /** Doublon certain ou transaction annulée importé malgré tout, à la demande de l'utilisateur. */
   forcee: boolean;
   /** Saisie prête pour `creerOperationsEnLot` (lignes à importer uniquement). */
   saisie: SaisieOperation | null;
@@ -72,7 +76,10 @@ export interface AnalyseImport {
   resume: ResumeAnalyse;
   /** Rapport au format du lot d'import (D-04). */
   rapport: RapportImport;
-  /** Réglages manquants qui empêchent toute ligne d'être valide. */
+  /**
+   * Problèmes BLOQUANTS pour tout le fichier : structure illisible (guillemet non refermé…) ou
+   * réglages manquants. L'import est refusé tant qu'il en reste.
+   */
   problemesGeneraux: string[];
   /** Jours concernés par les lignes datées. */
   jours: Jour[];
@@ -92,8 +99,13 @@ export interface OptionsEvaluation {
   /** Opérations déjà en base (toutes : le détecteur écarte supprimées et annulées). */
   operationsExistantes: readonly Operation[];
   activation?: ActivationRegles;
-  /** Numéros des lignes « doublon certain » à importer malgré tout. */
-  forcerDoublons?: ReadonlySet<number>;
+  /**
+   * Numéros des lignes à importer « quand même », à la demande de l'utilisateur : doublons certains
+   * et transactions annulées (ignorées par défaut).
+   */
+  forcerLignes?: ReadonlySet<number>;
+  /** Erreurs de structure du fichier (guillemets) : bloquantes, reprises dans `problemesGeneraux`. */
+  problemesLecture?: readonly string[];
   surProgression?: (avancement: number) => void;
 }
 
@@ -116,12 +128,14 @@ export async function preparerLignes(
 ): Promise<LignePreparee[]> {
   const resultat: LignePreparee[] = [];
   const reference = options.reference ?? new Date();
+  // Séparateur décimal « automatique » : déduit de toute la colonne, jamais valeur par valeur.
+  const separateursDecimaux = configuration.separateurDecimal === 'auto' ? deduireSeparateursDecimaux(tableau.lignes.map((l) => l.cellules), indices) : {};
   await parTranches(
     tableau.lignes,
     (ligne) => {
       const valeursLues = extraireValeurs(ligne.cellules, indices, {});
       const valeurs = extraireValeurs(ligne.cellules, indices, configuration.valeursParDefaut);
-      const { convertie, erreurs } = convertirValeurs(valeurs, configuration, { reference });
+      const { convertie, erreurs } = convertirValeurs(valeurs, configuration, { reference, separateursDecimaux });
       const correction = options.corrections?.[ligne.numero];
       if (correction) {
         Object.assign(convertie, correction);
@@ -185,12 +199,19 @@ function evaluerLigne(
   detecteur: DetecteurDoublons,
   forcer: ReadonlySet<number>,
 ): LigneAnalysee {
-  const problemes = validerLigne(ligne, contexte, regles);
+  let problemes = validerLigne(ligne, contexte, regles);
   const base = { ...ligne, doublon: null, forcee: false, saisie: null, aImporter: false };
 
   const ignorants = problemes.filter((p) => p.ignorer);
-  if (ignorants.length > 0) return { ...base, problemes: ignorants, statut: 'ignoree' };
-  if (problemes.some((p) => p.niveau === 'erreur')) return { ...base, problemes, statut: 'erreur' };
+  // Une transaction annulée n'est ignorée que par défaut : l'utilisateur peut la forcer.
+  const annuleeForcee = ignorants.length > 0 && ignorants.every((p) => p.code === CODE_ANNULEE) && forcer.has(ligne.numero);
+  if (ignorants.length > 0 && !annuleeForcee) return { ...base, problemes: ignorants, statut: 'ignoree' };
+  if (annuleeForcee) {
+    problemes = problemes.map((p) =>
+      p.code === CODE_ANNULEE ? { code: p.code, niveau: 'avertissement', message: `${p.message.replace(/ : ignorée, elle ne compte pas\.$/, '.')} Ligne importée quand même à votre demande.` } : p,
+    );
+  }
+  if (problemes.some((p) => p.niveau === 'erreur')) return { ...base, problemes, forcee: annuleeForcee, statut: 'erreur' };
 
   const saisie = construireSaisie(ligne.numero, ligne.convertie);
   const verification = schemaSaisieOperation.safeParse(saisie);
@@ -201,7 +222,7 @@ function evaluerLigne(
 
   const candidat = { numero: ligne.numero, ...saisie, mtcn: saisie.mtcn, reference: saisie.reference };
   const doublon = detecteur.verifier(candidat);
-  let forcee = false;
+  let forcee = annuleeForcee;
   if (doublon?.niveau === 'fort') {
     if (!forcer.has(ligne.numero)) {
       problemes.push({
@@ -213,9 +234,18 @@ function evaluerLigne(
       return { ...base, problemes, doublon, statut: 'doublon' };
     }
     forcee = true;
-    problemes.push({ code: 'doublon_fort', niveau: 'avertissement', message: `${doublon.message} Ligne importée quand même à votre demande.` });
+    problemes.push({
+      code: 'doublon_fort',
+      niveau: 'avertissement',
+      message: `${doublon.message} Ligne importée quand même à votre demande : elle restera en brouillon à la validation du lot.`,
+    });
   } else if (doublon?.niveau === 'probable') {
-    problemes.push({ code: 'doublon_probable', niveau: 'avertissement', message: `${doublon.message} Importée en brouillon : vérifiez-la.` });
+    // D-17 : importée en brouillon AVEC une marque ; la validation du lot ne la validera pas.
+    problemes.push({
+      code: 'doublon_probable',
+      niveau: 'avertissement',
+      message: `${doublon.message} Importée en brouillon : elle restera en brouillon à la validation du lot, vérifiez-la.`,
+    });
   }
 
   detecteur.enregistrer(candidat);
@@ -293,14 +323,14 @@ export async function evaluerLignes(
   const contexte: ContexteValidation = { maintenant: options.maintenant, parametres: options.parametres, joursClotures: options.joursClotures };
   const regles = reglesActives(options.activation);
   const detecteur = new DetecteurDoublons(options.operationsExistantes, options.parametres);
-  const forcer = options.forcerDoublons ?? new Set<number>();
+  const forcer = options.forcerLignes ?? new Set<number>();
   const analysees: LigneAnalysee[] = [];
   await parTranches(lignes, (l) => analysees.push(evaluerLigne(l, contexte, regles, detecteur, forcer)), options.surProgression);
   return {
     lignes: analysees,
     resume: resumer(analysees),
     rapport: construireRapport(analysees),
-    problemesGeneraux: problemesConfiguration(configuration, indices),
+    problemesGeneraux: [...(options.problemesLecture ?? []), ...problemesConfiguration(configuration, indices)],
     jours: joursDesLignes(lignes),
   };
 }
@@ -320,6 +350,7 @@ export async function analyserLignes(
   });
   return evaluerLignes(preparees, configuration, indices, {
     ...options,
+    problemesLecture: tableau.erreurs,
     ...(progression ? { surProgression: (a: number) => progression(0.5 + a / 2) } : {}),
   });
 }

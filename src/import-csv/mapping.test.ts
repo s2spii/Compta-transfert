@@ -92,6 +92,13 @@ describe('suggererMapping', () => {
     expect(s).toEqual({ dateHeure: 0, montant: 1 });
   });
 
+  it('une colonne « Statut » n’est jamais prise pour le type d’opération (revue #6)', () => {
+    expect(suggererMapping(['Date', 'Opérateur', 'Montant', 'Statut', 'MTCN'])).toEqual({ date: 0, operateur: 1, montant: 2, statut: 3, mtcn: 4 });
+    expect(suggererMapping(['Status', 'Amount']).type).toBeUndefined();
+    expect(suggererMapping(['État', 'Montant']).type).toBeUndefined();
+    expect(suggererMapping(['Transaction Status', 'Transaction Type', 'Amount'])).toEqual({ statut: 0, type: 1, montant: 2 });
+  });
+
   it('ne propose rien pour des en-têtes inconnus', () => {
     expect(suggererMapping(['Colonne 1', 'Colonne 2'])).toEqual({});
   });

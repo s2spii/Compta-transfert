@@ -13,6 +13,8 @@ Tous les fichiers `exemple-*.csv` sont **inventés** (noms « Client Exemple »,
 | `exemple-windows1252-accents.csv` | **windows‑1252** avec accents et « € », en‑têtes français reconnus par la suggestion automatique, un montant négatif en erreur | Générique (FR) sans mapping (suggestion) |
 | `exemple-tabulation-date-heure.csv` | **Tabulation**, date et heure dans une seule colonne (`yyyy-MM-dd HH:mm`), ligne de total ignorée, doublon probable | RIA (gabarit) |
 | `exemple-montants-signes.csv` | Barre verticale `\|`, deux lignes de titre à ignorer, **montants signés** (négatif = réception), montant inhabituel | MoneyGram (gabarit), `lignesAIgnorer: 2` |
+| `exemple-reimport-corrige-v1.csv` | Relevé tenu à la main **sans MTCN**, une ligne au montant illisible | Générique (FR) |
+| `exemple-reimport-corrige-v2.csv` | Le **même relevé corrigé** (montant rectifié, heure modifiée, ligne ajoutée) : réimporté après validation de la v1, ses lignes inchangées sont des doublons certains et la ligne à l’heure modifiée reste en brouillon à la validation du lot (D‑17) | Générique (FR) |
 
 ## Déposer un vrai fichier d’opérateur
 

@@ -64,6 +64,31 @@ describe('parserMontant', () => {
     expect(centimes('1.234,5', { separateurDecimal: ',' })).toBe(123450);
   });
 
+  // Revue #4 : un premier groupe « 0 » n'est jamais un groupe de milliers.
+  it('lit « 0.500 » comme 0,50 € (et non 500 €)', () => {
+    expect(centimes('0.500')).toBe(50);
+    expect(centimes('0,500')).toBe(50);
+    expect(centimes('0.500', { separateurDecimal: '.' })).toBe(50);
+    expect(centimes('-0.500')).toBe(-50);
+  });
+
+  it('refuse un groupe de milliers qui commence par 0 quand le séparateur décimal est imposé', () => {
+    expect(parserMontant('0.500', { separateurDecimal: ',' }).ok).toBe(false);
+    expect(parserMontant('0,500', { separateurDecimal: '.' }).ok).toBe(false);
+    expect(parserMontant('01.500,00').ok).toBe(false);
+  });
+
+  // Revue #4 : convention comptable, « (12) » = −12 ; un signe entre parenthèses est contradictoire.
+  it('lit « (12) » comme −12 et refuse « (-12) » ou « (+12) »', () => {
+    expect(centimes('(12)')).toBe(-1200);
+    expect(centimes('(12,50 €)')).toBe(-1250);
+    for (const texte of ['(-12)', '(+12)', '(−12)', '(- 12,00)']) {
+      const r = parserMontant(texte);
+      expect(r.ok, texte).toBe(false);
+      if (!r.ok) expect(r.erreur).toMatch(/montant/i);
+    }
+  });
+
   it.each([[''], ['   '], ['abc'], ['12,3,4'], ['1.2.3,4.5'], ['12-'], ['--12'], ['1e5'], ['12 34,5 6'], ['€'], ['()']])(
     'refuse « %s » avec un message en français',
     (texte) => {

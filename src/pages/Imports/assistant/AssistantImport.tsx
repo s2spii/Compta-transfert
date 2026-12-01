@@ -7,7 +7,7 @@ import { Carte } from '@/ui/Carte';
 import { DialogueQuitter } from '@/ui/DialogueQuitter';
 import { Squelette } from '@/ui/Etats';
 import { useProfilsDisponibles } from '../hooks';
-import { ActionsLot, RapportLot, ResumeLot } from '../lots/Lot';
+import { ActionsLot, BrouillonsRestants, RapportLot, ResumeLot } from '../lots/Lot';
 import { Bandeau, BarreEtapes, IndicateurTravail } from './Elements';
 import { EtapeColonnes } from './EtapeColonnes';
 import { EtapeApercu, EtapeFichier } from './EtapesLecture';
@@ -78,9 +78,10 @@ function EtapeResultat({ lotId, nomProfil, onRecommencer }: { lotId: string; nom
             {lot.statut === 'brouillon'
               ? `${lot.rapport.importees} opération${lot.rapport.importees > 1 ? 's sont' : ' est'} en brouillon : elles ne comptent pas encore dans les balances. Vérifiez-les si besoin, puis validez définitivement — ou annulez l’import.`
               : lot.statut === 'valide'
-                ? 'Les opérations comptent désormais dans les balances. Vous pouvez encore annuler l’import si nécessaire.'
+                ? 'Les opérations validées comptent désormais dans les balances. Vous pouvez encore annuler l’import si nécessaire.'
                 : 'Les opérations de cet import sont à la corbeille et ne comptent pas.'}
           </p>
+          <BrouillonsRestants lot={lot} />
           <ResumeLot lot={lot} nomProfil={nomProfil} />
           <ActionsLot lot={lot} />
         </div>
