@@ -2,7 +2,6 @@
  * Liste des dépôts : filtres (URL), totaux, tableau / cartes, exports CSV et PDF.
  */
 import { useLiveQuery } from 'dexie-react-hooks';
-import { useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { chemins } from '@/chemins';
 import { estJourValide, formaterDateHeure } from '@/domaine/dates';
@@ -24,6 +23,7 @@ import { MontantAffiche } from '@/ui/MontantAffiche';
 import { BarreFiltres, Pagination } from '@/ui/Navigation';
 import { SelecteurDate } from '@/ui/SelecteurDate';
 import { Tableau } from '@/ui/Tableau';
+import { useActionUnique } from '@/ui/actionUnique';
 import { useToast } from '@/ui/Toasts';
 import { useTexteDiffere } from '../Recherche/useTexteDiffere';
 
@@ -78,7 +78,9 @@ export function ListeDepots() {
   const onglet = params.get('onglet');
   const page = Math.max(1, Number.parseInt(params.get('page') ?? '1', 10) || 1);
   const offset = (page - 1) * TAILLE_PAGE;
-  const [enExport, setEnExport] = useState<'csv' | 'pdf' | null>(null);
+  // Revue K (défaut n° 2) : un export à la fois (verrou synchrone, double clic) ; il écrit dans l'audit.
+  const actionExport = useActionUnique();
+  const enExport = actionExport.cle;
 
   const cle = JSON.stringify(filtres);
   const tous = useLiveQuery(
@@ -101,28 +103,27 @@ export function ListeDepots() {
   const [texte, setTexte] = useTexteDiffere(filtres.q, (q) => changer({ q }, true));
   const nombreActifs = Object.values(filtres).filter((v) => v !== '').length;
 
-  async function exporter(format: 'csv' | 'pdf') {
-    if (!tous) return;
-    setEnExport(format);
-    try {
-      const options = { colonnes: colonnesDepots, lignes: tous, nomFichier: 'Dépôts en banque', objet: 'dépôts en banque', filtres };
-      if (format === 'csv') await exporterCsv(options);
-      else {
-        const t = totaliser(tous);
-        const totaux = colonnesDepots.map((c) => {
-          if (c.entete === 'Date et heure') return 'Total (valides)';
-          if (c.entete === 'Montant') return formaterMontant(t.total);
-          const op = OPERATEURS_ORDONNES.find((o) => c.entete === `Part ${o}`);
-          return op ? formaterMontant(t.parOperateur[op]) : null;
-        });
-        await exporterPdf({ ...options, titre: 'Dépôts en banque', sousTitre: `${pluriel(tous.length, 'dépôt')}`, totaux, orientation: 'paysage' });
+  function exporter(format: 'csv' | 'pdf') {
+    return actionExport.executer(async () => {
+      if (!tous) return;
+      try {
+        const options = { colonnes: colonnesDepots, lignes: tous, nomFichier: 'Dépôts en banque', objet: 'dépôts en banque', filtres };
+        if (format === 'csv') await exporterCsv(options);
+        else {
+          const t = totaliser(tous);
+          const totaux = colonnesDepots.map((c) => {
+            if (c.entete === 'Date et heure') return 'Total (valides)';
+            if (c.entete === 'Montant') return formaterMontant(t.total);
+            const op = OPERATEURS_ORDONNES.find((o) => c.entete === `Part ${o}`);
+            return op ? formaterMontant(t.parOperateur[op]) : null;
+          });
+          await exporterPdf({ ...options, titre: 'Dépôts en banque', sousTitre: `${pluriel(tous.length, 'dépôt')}`, totaux, orientation: 'paysage' });
+        }
+        toast.succes(`Export ${format.toUpperCase()} terminé`);
+      } catch (e) {
+        toast.erreur(messageErreur(e));
       }
-      toast.succes(`Export ${format.toUpperCase()} terminé`);
-    } catch (e) {
-      toast.erreur(messageErreur(e));
-    } finally {
-      setEnExport(null);
-    }
+    }, format);
   }
 
   const totaux = tous ? totaliser(tous) : null;

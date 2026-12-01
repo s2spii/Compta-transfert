@@ -2,7 +2,7 @@
  * Opérations : liste filtrable (filtres portés par l'URL), totaux de la sélection, actions par ligne
  * et export CSV / PDF de la sélection complète.
  */
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { chemins } from '@/chemins';
 import { aujourdhui, formaterDateHeure, formaterJour } from '@/domaine/dates';
@@ -27,6 +27,7 @@ import { MontantAffiche } from '@/ui/MontantAffiche';
 import { BarreFiltres, EnTetePage, Pagination } from '@/ui/Navigation';
 import { SelecteurDate } from '@/ui/SelecteurDate';
 import { Tableau, type ColonneTableau } from '@/ui/Tableau';
+import { useActionUnique } from '@/ui/actionUnique';
 import { useToast } from '@/ui/Toasts';
 import { useActionsOperation } from './ActionsOperation';
 import { BadgeDoublon } from './BadgeDoublon';
@@ -50,7 +51,9 @@ export default function PageOperations() {
   // Totaux après la liste : ils exigent tout l'historique, la liste seulement une page (par index).
   const totaux = useTotauxOperations(filtres, page !== undefined);
   const actions = useActionsOperation();
-  const [export_, setExport] = useState<'csv' | 'pdf' | null>(null);
+  // Revue K (défaut n° 2) : un export à la fois (verrou synchrone, double clic) ; il écrit dans l'audit.
+  const actionExport = useActionUnique();
+  const export_ = actionExport.cle;
 
   const modifier = useCallback(
     (modifs: Parameters<typeof avecParametres>[1]) => setParams((p) => avecParametres(p, modifs), { replace: true }),
@@ -73,26 +76,25 @@ export default function PageOperations() {
     modifier({ operateur: suivants });
   }
 
-  async function exporter(format: 'csv' | 'pdf') {
-    setExport(format);
-    try {
-      const tout = await listerOperations(filtres, { limite: Number.MAX_SAFE_INTEGER });
-      const base = { lignes: tout.elements, nomFichier: 'Opérations', objet: 'opérations filtrées', filtres };
-      if (format === 'csv') await exporterCsv({ ...base, colonnes: colonnesOperations });
-      else
-        await exporterPdf({
-          ...base,
-          colonnes: colonnesOperationsPdf,
-          titre: 'Opérations',
-          sousTitre: `${pluriel(tout.total, 'opération')} — édité le ${formaterJour(aujourdhui(), 'long')}`,
-          orientation: 'portrait',
-        });
-      toast.succes(format === 'csv' ? 'Export CSV téléchargé' : 'Export PDF téléchargé');
-    } catch (e) {
-      toast.erreur(messageErreur(e));
-    } finally {
-      setExport(null);
-    }
+  function exporter(format: 'csv' | 'pdf') {
+    return actionExport.executer(async () => {
+      try {
+        const tout = await listerOperations(filtres, { limite: Number.MAX_SAFE_INTEGER });
+        const base = { lignes: tout.elements, nomFichier: 'Opérations', objet: 'opérations filtrées', filtres };
+        if (format === 'csv') await exporterCsv({ ...base, colonnes: colonnesOperations });
+        else
+          await exporterPdf({
+            ...base,
+            colonnes: colonnesOperationsPdf,
+            titre: 'Opérations',
+            sousTitre: `${pluriel(tout.total, 'opération')} — édité le ${formaterJour(aujourdhui(), 'long')}`,
+            orientation: 'portrait',
+          });
+        toast.succes(format === 'csv' ? 'Export CSV téléchargé' : 'Export PDF téléchargé');
+      } catch (e) {
+        toast.erreur(messageErreur(e));
+      }
+    }, format);
   }
 
   const colonnes: ColonneTableau<Operation>[] = [
@@ -124,13 +126,25 @@ export default function PageOperations() {
       rendu: (o) => (
         <span className="flex flex-wrap justify-end gap-x-0 gap-y-1">
           {o.supprimeLe ? (
-            <Bouton variante="discret" onClick={() => void actions.restaurer(o)} aria-label={`Restaurer l’opération du ${formaterDateHeure(o.dateHeure)}`}>
+            <Bouton
+              variante="discret"
+              onClick={() => void actions.restaurer(o)}
+              chargement={actions.idEnCours === o.id}
+              disabled={actions.enCours}
+              aria-label={`Restaurer l’opération du ${formaterDateHeure(o.dateHeure)}`}
+            >
               Restaurer
             </Bouton>
           ) : (
             <>
               {o.statut === 'brouillon' ? (
-                <Bouton variante="discret" onClick={() => void actions.valider(o)} aria-label={`Valider l’opération du ${formaterDateHeure(o.dateHeure)}`}>
+                <Bouton
+                  variante="discret"
+                  onClick={() => void actions.valider(o)}
+                  chargement={actions.idEnCours === o.id}
+                  disabled={actions.enCours}
+                  aria-label={`Valider l’opération du ${formaterDateHeure(o.dateHeure)}`}
+                >
                   Valider
                 </Bouton>
               ) : null}

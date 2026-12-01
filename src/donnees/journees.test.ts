@@ -154,4 +154,14 @@ describe('clôture figée (revue #8, D-19)', () => {
     expect(await joursCloturesApres('2026-11-27')).toEqual(['2026-11-28', '2026-11-29']);
     expect(await joursCloturesApres('2026-11-29')).toEqual([]);
   });
+
+  it('journeesClotureesApres distingue les journées figées et non figées (revue K, défaut n° 5)', async () => {
+    const { journeesClotureesApres } = await import('./journees');
+    await cloturerJournee('2026-11-28');
+    await db.journees.put({ jour: '2026-11-29', statut: 'cloturee', balancesConstatees: {}, historique: [], modifieLe: '2026-11-29T20:00:00.000Z', version: 1 });
+    expect(await journeesClotureesApres('2026-11-27')).toEqual([
+      { jour: '2026-11-28', figee: true },
+      { jour: '2026-11-29', figee: false },
+    ]);
+  });
 });

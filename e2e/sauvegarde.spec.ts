@@ -137,7 +137,7 @@ test('retrait des données de démonstration : seules les données réelles rest
   const demo = page.getByRole('region', { name: 'Données de démonstration' });
   await demo.getByRole('button', { name: 'Retirer les données de démonstration' }).click();
   const dialogue = page.getByRole('dialog', { name: 'Retirer les données de démonstration ?' });
-  await expect(dialogue).toContainText('Vos opérations et dépôts réels ne sont pas touchés');
+  await expect(dialogue).toContainText('Vos opérations et dépôts réels sont conservés');
   await dialogue.getByRole('button', { name: 'Retirer définitivement' }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Données de démonstration retirées' })).toBeVisible();
   const tables = await lireTablesMetier(page);

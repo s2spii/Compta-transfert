@@ -83,6 +83,25 @@ describe('modification d’une opération : brouillon et version (revue #7)', ()
   });
 });
 
+describe('modification d’une opération — double déclenchement (revue K, défaut n° 2)', () => {
+  it('deux soumissions dans la même tâche n’enregistrent qu’une modification, sans faux conflit', async () => {
+    const u = userEvent.setup();
+    const op = await creerOperation({ dateHeure: '2026-11-30T10:00:00.000Z', operateur: 'WU', type: 'ENVOI', montantCentimes: 10_000 });
+    ouvrir(op.id);
+    await u.click(await screen.findByRole('button', { name: 'Modifier' }));
+    const montant = screen.getByRole('textbox', { name: 'Montant' });
+    await u.clear(montant);
+    await u.type(montant, '150');
+    const bouton = screen.getByRole('button', { name: 'Enregistrer les modifications' });
+    bouton.click();
+    bouton.click();
+    await waitFor(async () => expect((await db.operations.get(op.id))?.montantCentimes).toBe(15_000));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(await db.audit.where('action').equals('modification').count()).toBe(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
 describe('doublon possible (suite de l’import, D-17)', () => {
   it('affiche un badge « Doublon possible de … » avec un lien vers l’opération répétée', async () => {
     const original = await creerOperation({ dateHeure: '2026-11-30T10:00:00.000Z', operateur: 'WU', type: 'ENVOI', montantCentimes: 10_000 });

@@ -79,10 +79,26 @@ export interface RecapJournee {
 }
 
 export interface EcartDepuisCloture {
+  /** Clôture calculée : recalcul actuel − montant figé, par opérateur. */
   parOperateur: Record<Operateur, number>;
   globalCentimes: number;
-  /** Vrai si `fraisDansBalance`, `depotsReduisentBalance` ou la devise ont changé depuis la clôture. */
+  /**
+   * Vrai si `fraisDansBalance`, `depotsReduisentBalance` ou la devise ont changé depuis la
+   * clôture, même sans effet sur les montants (voir `causes.parametres`).
+   */
   parametresModifies: boolean;
+  /**
+   * Revue K (défaut n° 5) : vrai si au moins un montant recalculé (ouverture, totaux, clôture
+   * calculée, par opérateur ou global) diffère du montant figé. Seul ce cas est un écart à signaler.
+   */
+  montantsModifies: boolean;
+  /**
+   * Origine de la différence (les deux sont fausses si aucun montant ne diffère) :
+   * - `ecritures` : avec les paramètres de la clôture, l'historique ne donne plus les montants
+   *   figés (opération ou dépôt antérieur ajouté, modifié ou retiré) ;
+   * - `parametres` : les paramètres actuels donnent d'autres montants que ceux de la clôture.
+   */
+  causes: { ecritures: boolean; parametres: boolean };
 }
 
 /** Journée telle que la lit le récapitulatif. */
@@ -135,12 +151,86 @@ export function figerCloture(
   };
 }
 
+/** Paramètres de calcul en vigueur à la clôture (ceux des montants figés). */
+export function parametresDeCloture<P extends ParametresCalcul>(figee: ClotureFigee, parametres: P): P {
+  return { ...parametres, deviseParDefaut: figee.devise, fraisDansBalance: { ...figee.fraisDansBalance }, depotsReduisentBalance: figee.depotsReduisentBalance };
+}
+
+function memesMontants(a: MontantsFigesJournee, b: MontantsFigesJournee): boolean {
+  return (
+    a.ouvertureCentimes === b.ouvertureCentimes &&
+    a.clotureCalculeeCentimes === b.clotureCalculeeCentimes &&
+    a.envois.nombre === b.envois.nombre &&
+    a.envois.totalCentimes === b.envois.totalCentimes &&
+    a.envois.fraisCentimes === b.envois.fraisCentimes &&
+    a.envois.commissionCentimes === b.envois.commissionCentimes &&
+    a.envois.impactBalanceCentimes === b.envois.impactBalanceCentimes &&
+    a.receptions.nombre === b.receptions.nombre &&
+    a.receptions.totalCentimes === b.receptions.totalCentimes &&
+    a.depots.nombre === b.depots.nombre &&
+    a.depots.totalCentimes === b.depots.totalCentimes
+  );
+}
+
+/** Vrai si tous les montants (par opérateur et global) d'un récapitulatif égalent ceux figés. */
+function egalAuxMontantsFiges(recap: Pick<RecapJournee, 'parOperateur' | 'global'>, figee: Pick<ClotureFigee, 'parOperateur' | 'global'>): boolean {
+  return memesMontants(montantsFiges(recap.global), figee.global) && OPERATEURS.every((op) => memesMontants(montantsFiges(recap.parOperateur[op]), figee.parOperateur[op]));
+}
+
 function parametresDifferents(figee: ClotureFigee, parametres: ParametresCalcul): boolean {
   return (
     figee.devise !== deviseGeree(parametres) ||
     figee.depotsReduisentBalance !== parametres.depotsReduisentBalance ||
     OPERATEURS.some((op) => figee.fraisDansBalance[op] !== parametres.fraisDansBalance[op])
   );
+}
+
+function soustraire(a: MontantsFigesJournee, b: MontantsFigesJournee): MontantsFigesJournee {
+  return {
+    ouvertureCentimes: a.ouvertureCentimes - b.ouvertureCentimes,
+    envois: {
+      nombre: a.envois.nombre - b.envois.nombre,
+      totalCentimes: a.envois.totalCentimes - b.envois.totalCentimes,
+      fraisCentimes: a.envois.fraisCentimes - b.envois.fraisCentimes,
+      commissionCentimes: a.envois.commissionCentimes - b.envois.commissionCentimes,
+      impactBalanceCentimes: a.envois.impactBalanceCentimes - b.envois.impactBalanceCentimes,
+    },
+    receptions: { nombre: a.receptions.nombre - b.receptions.nombre, totalCentimes: a.receptions.totalCentimes - b.receptions.totalCentimes },
+    depots: { nombre: a.depots.nombre - b.depots.nombre, totalCentimes: a.depots.totalCentimes - b.depots.totalCentimes },
+    clotureCalculeeCentimes: a.clotureCalculeeCentimes - b.clotureCalculeeCentimes,
+  };
+}
+
+const MONTANTS_NULS: MontantsFigesJournee = montantsFiges(recapVide(0));
+
+/**
+ * Revue K (défaut n° 4, D-19) : retire d'une clôture figée la part d'un sous-ensemble
+ * d'opérations et de dépôts (les données de démonstration retirées). Les montants d'une journée
+ * sont des sommes enregistrement par enregistrement : la part du sous-ensemble se calcule seule,
+ * AVEC LES PARAMÈTRES DE LA CLÔTURE, puis se soustrait. Un écart apparu depuis la clôture
+ * (écriture antérieure réelle, paramètre modifié) reste donc signalé tel quel.
+ *
+ * Renvoie la nouvelle clôture figée (datée `le`), ou `null` si le sous-ensemble ne contribue à
+ * aucun montant de la journée.
+ */
+export function retirerDeClotureFigee(
+  jour: Jour,
+  figee: ClotureFigee,
+  operations: readonly OperationCalcul[],
+  depots: readonly DepotCalcul[],
+  le: string,
+): ClotureFigee | null {
+  const parametres: ParametresJournee = {
+    deviseParDefaut: figee.devise,
+    fraisDansBalance: figee.fraisDansBalance,
+    depotsReduisentBalance: figee.depotsReduisentBalance,
+    toleranceEcartCentimes: 0,
+  };
+  const part = calculerRecap(jour, operations, depots, undefined, parametres);
+  if (egalAuxMontantsFiges(part, { global: MONTANTS_NULS, parOperateur: { WU: MONTANTS_NULS, RIA: MONTANTS_NULS, MG: MONTANTS_NULS } })) return null;
+  const parOperateur = {} as Record<Operateur, MontantsFigesJournee>;
+  for (const op of OPERATEURS) parOperateur[op] = soustraire(figee.parOperateur[op], montantsFiges(part.parOperateur[op]));
+  return { ...figee, le, parOperateur, global: soustraire(figee.global, montantsFiges(part.global)) };
 }
 
 /** Applique constatées et tolérance à des montants (figés ou calculés). */
@@ -199,6 +289,19 @@ export function recapJournee(
   global.constateeCentimes = nombreConstatees === OPERATEURS.length ? sommeConstatees : null;
   global.ecartCentimes = sommeEcarts;
   global.ecartHorsTolerance = sommeEcarts !== null && Math.abs(sommeEcarts) > tolerance;
+
+  // Revue K (défaut n° 5) : écart réel (un montant diffère) et ses causes. Le recalcul avec les
+  // paramètres de la clôture isole l'effet des écritures de celui des paramètres.
+  const parametresModifies = parametresDifferents(figee, parametres);
+  const montantsModifies = !egalAuxMontantsFiges(calcule, figee);
+  let causes = { ecritures: false, parametres: false };
+  if (montantsModifies) {
+    if (!parametresModifies) causes = { ecritures: true, parametres: false };
+    else {
+      const avecParametresCloture = calculerRecap(jour, operations, depots, journee, parametresDeCloture(figee, parametres));
+      causes = { ecritures: !egalAuxMontantsFiges(avecParametresCloture, figee), parametres: !egalAuxMontantsFiges(calcule, avecParametresCloture) };
+    }
+  }
   return {
     ...calcule,
     parOperateur,
@@ -209,7 +312,9 @@ export function recapJournee(
     ecartDepuisCloture: {
       parOperateur: ecartParOperateur,
       globalCentimes: calcule.global.clotureCalculeeCentimes - figee.global.clotureCalculeeCentimes,
-      parametresModifies: parametresDifferents(figee, parametres),
+      parametresModifies,
+      montantsModifies,
+      causes,
     },
   };
 }

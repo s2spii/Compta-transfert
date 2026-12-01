@@ -1,9 +1,11 @@
 /**
  * Paramètres › Stockage, Données de démonstration et À propos.
  */
+import { useLiveQuery } from 'dexie-react-hooks';
 import { useCallback, useEffect, useState } from 'react';
+import { formaterJour } from '@/domaine/dates';
 import { messageErreur } from '@/donnees/erreurs';
-import { chargerDonneesDemo, retirerDonneesDemo } from '@/donnees/demo';
+import { apercuRetraitDemo, chargerDonneesDemo, retirerDonneesDemo } from '@/donnees/demo';
 import { useEtatDemo } from '@/donnees/hooks';
 import { pluriel } from '@/domaine/texte';
 import { demanderStockagePersistant, formaterOctets, lireEtatStockage, type EtatStockage } from '@/pwa/stockage';
@@ -13,6 +15,7 @@ import { Bouton } from '@/ui/Bouton';
 import { ConfirmerDialogue } from '@/ui/Dialogue';
 import { Squelette } from '@/ui/Etats';
 import { useEnLigne } from '@/ui/hooks';
+import { useActionUnique } from '@/ui/actionUnique';
 import { useToast } from '@/ui/Toasts';
 import { Section } from './commun';
 
@@ -106,23 +109,26 @@ export function SectionStockage() {
 export function SectionDemo() {
   const toast = useToast();
   const etat = useEtatDemo();
-  const [chargement, setChargement] = useState(false);
+  // Revue K (défaut n° 2) : un seul chargement (verrou synchrone, double clic).
+  const action = useActionUnique();
+  const chargement = action.enCours;
   const [confirmation, setConfirmation] = useState(false);
 
-  const charger = async () => {
-    setChargement(true);
-    try {
-      const resultat = await chargerDonneesDemo();
-      toast.succes(`Données de démonstration chargées : ${resultat.operations} opérations, ${resultat.depots} dépôts`);
-    } catch (erreur) {
-      toast.erreur(messageErreur(erreur));
-    } finally {
-      setChargement(false);
-    }
-  };
+  const charger = () =>
+    action.executer(async () => {
+      try {
+        const resultat = await chargerDonneesDemo();
+        toast.succes(`Données de démonstration chargées : ${resultat.operations} opérations, ${resultat.depots} dépôts`);
+      } catch (erreur) {
+        toast.erreur(messageErreur(erreur));
+      }
+    });
 
   const demo = etat?.demo;
   const presentes = demo !== undefined && demo.operations + demo.depots + demo.journees > 0;
+  // Revue K (défaut n° 4) : journées clôturées dont les montants figés incluent la démonstration.
+  const apercu = useLiveQuery(() => (confirmation ? apercuRetraitDemo() : Promise.resolve(null)), [confirmation]);
+  const aRefiger = apercu?.journeesARefiger ?? [];
 
   return (
     <Section
@@ -157,16 +163,28 @@ export function SectionDemo() {
         onFermer={() => setConfirmation(false)}
         titre="Retirer les données de démonstration ?"
         message={
-          demo
-            ? `${pluriel(demo.operations, 'opération')}, ${pluriel(demo.depots, 'dépôt')} et ${pluriel(demo.journees, 'journée')} de démonstration (journées clôturées comprises) seront supprimés définitivement. Vos opérations et dépôts réels ne sont pas touchés ; le journal d’audit est conservé.`
-            : ''
+          demo ? (
+            <div className="flex flex-col gap-2">
+              <p>
+                {`${pluriel(demo.operations, 'opération')}, ${pluriel(demo.depots, 'dépôt')} et ${pluriel(demo.journees, 'journée')} de démonstration (journées clôturées comprises) seront supprimés définitivement. Vos opérations et dépôts réels sont conservés, ainsi que le journal d’audit.`}
+              </p>
+              {aRefiger.length > 0 ? (
+                <p role="note" className="rounded-champ bg-attention-fond p-3 text-attention">
+                  {`${aRefiger.length > 1 ? 'Ces journées réelles clôturées ont figé' : 'Cette journée réelle clôturée a figé'} des montants qui incluent la démonstration : ${aRefiger.map((j) => formaterJour(j)).join(', ')}. ${aRefiger.length > 1 ? 'Elles seront figées' : 'Elle sera figée'} à nouveau, sans les données de démonstration ; l’ancien figeage reste dans ${aRefiger.length > 1 ? 'leur' : 'son'} historique.`}
+                </p>
+              ) : null}
+            </div>
+          ) : (
+            ''
+          )
         }
         libelleConfirmer="Retirer définitivement"
         onConfirmer={async () => {
           const resultat = await retirerDonneesDemo();
           toast.succes(
             `Données de démonstration retirées : ${pluriel(resultat.operations, 'opération')}, ${pluriel(resultat.depots, 'dépôt')}` +
-              (resultat.journeesConservees.length > 0 ? ` (${pluriel(resultat.journeesConservees.length, 'journée conservée', 'journées conservées')} : elles contiennent des données réelles)` : ''),
+              (resultat.journeesConservees.length > 0 ? ` (${pluriel(resultat.journeesConservees.length, 'journée conservée', 'journées conservées')} : elles contiennent des données réelles)` : '') +
+              (resultat.journeesRefigees.length > 0 ? ` ; ${pluriel(resultat.journeesRefigees.length, 'journée clôturée refigée', 'journées clôturées refigées')} sans la démonstration` : ''),
           );
         }}
       />

@@ -15,6 +15,7 @@ import { LIBELLES_CHAMPS_IMPORT } from '@/import-csv/libelles';
 import { Bouton } from '@/ui/Bouton';
 import { CaseACocher, ChampTexte, Selecteur, ZoneTexte } from '@/ui/Champ';
 import { Dialogue } from '@/ui/Dialogue';
+import { useActionUnique } from '@/ui/actionUnique';
 import { useToast } from '@/ui/Toasts';
 import { Bandeau } from '../assistant/Elements';
 
@@ -136,34 +137,34 @@ function FormulaireProfil({ cible, onFermer }: { cible: NonNullable<ProprietesEd
   const [f, setF] = useState<Formulaire>(() => versFormulaire(cible.mode === 'modification' ? cible.profil : cible.donnees));
   const [erreurs, setErreurs] = useState<Record<string, string>>({});
   const [erreurGenerale, setErreurGenerale] = useState<string | null>(null);
-  const [chargement, setChargement] = useState(false);
+  // Revue K (défaut n° 2) : un seul enregistrement à la fois (verrou synchrone, double clic).
+  const action = useActionUnique();
+  const chargement = action.enCours;
   const maj = (modifs: Partial<Formulaire>) => setF((x) => ({ ...x, ...modifs }));
 
-  const enregistrer = async () => {
-    if (f.nom.trim() === '') {
-      setErreurs({ nom: 'Donnez un nom au profil.' });
-      return;
-    }
-    setChargement(true);
-    setErreurs({});
-    setErreurGenerale(null);
-    try {
-      const version = cible.mode === 'modification' ? cible.profil.version : 1;
-      const donnees = versDonnees(f, version);
-      const profil = cible.mode === 'modification' ? await modifierProfil(cible.profil.id, donnees) : await creerProfil(donnees);
-      toast.succes(cible.mode === 'modification' ? `Profil « ${profil.nom} » modifié` : `Profil « ${profil.nom} » créé`);
-      onFermer();
-    } catch (e) {
-      if (e instanceof ErreurValidation) {
-        setErreurs(e.parChamp());
-        setErreurGenerale(e.message);
-      } else {
-        setErreurGenerale(messageErreur(e));
+  const enregistrer = () =>
+    action.executer(async () => {
+      if (f.nom.trim() === '') {
+        setErreurs({ nom: 'Donnez un nom au profil.' });
+        return;
       }
-    } finally {
-      setChargement(false);
-    }
-  };
+      setErreurs({});
+      setErreurGenerale(null);
+      try {
+        const version = cible.mode === 'modification' ? cible.profil.version : 1;
+        const donnees = versDonnees(f, version);
+        const profil = cible.mode === 'modification' ? await modifierProfil(cible.profil.id, donnees) : await creerProfil(donnees);
+        toast.succes(cible.mode === 'modification' ? `Profil « ${profil.nom} » modifié` : `Profil « ${profil.nom} » créé`);
+        onFermer();
+      } catch (e) {
+        if (e instanceof ErreurValidation) {
+          setErreurs(e.parChamp());
+          setErreurGenerale(e.message);
+        } else {
+          setErreurGenerale(messageErreur(e));
+        }
+      }
+    });
 
   return (
     <form

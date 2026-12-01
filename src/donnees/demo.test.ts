@@ -1,7 +1,8 @@
 // @vitest-environment node
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { detecterAlertes } from '@/domaine/alertes';
 import { calculerBalances } from '@/domaine/calculs/balances';
+import { recapJournee } from '@/domaine/calculs/journee';
 import { viderBase, db } from './db';
 import { chargerDonneesDemo } from './demo';
 import { historiqueEntite } from './audit';
@@ -139,5 +140,102 @@ describe('données de démonstration séparées des vraies (revue #14)', () => {
     expect(journee).toBeDefined();
     expect(journee?.demo).toBeUndefined();
     expect(await db.operations.toArray()).toEqual([reelle]);
+  });
+});
+
+describe('retrait de la démonstration après des clôtures réelles (revue K, défaut n° 4)', () => {
+  const JOURS_REELS = ['2026-11-25', '2026-11-26', '2026-11-27', '2026-11-28'];
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  /** Démo chargée le 24/11, puis travail réel du 25/11 au 28/11, journées clôturées chaque soir. */
+  async function scenario() {
+    const { cloturerJournee } = await import('./journees');
+    const { creerOperation } = await import('./operations');
+    vi.setSystemTime(new Date('2026-11-24T19:00:00.000Z'));
+    await chargerDonneesDemo({ maintenant: new Date() });
+    for (const jour of JOURS_REELS) {
+      vi.setSystemTime(new Date(`${jour}T18:00:00.000Z`));
+      await creerOperation({ dateHeure: `${jour}T10:00:00.000Z`, operateur: 'WU', type: 'ENVOI', montantCentimes: 10_000 });
+      await cloturerJournee(jour);
+    }
+    vi.setSystemTime(new Date('2026-12-01T15:00:00.000Z'));
+  }
+
+  it('l’aperçu liste les journées réelles clôturées dont les montants figés incluent la démo', async () => {
+    const { apercuRetraitDemo } = await import('./demo');
+    await scenario();
+    const apercu = await apercuRetraitDemo();
+    expect(apercu.journeesARefiger).toEqual(JOURS_REELS);
+  });
+
+  it('refige ces journées sans la démo, dans la même transaction : montants figés = historique réel, aucune alerte', async () => {
+    const { retirerDonneesDemo } = await import('./demo');
+    await scenario();
+    const figeesAvant = new Map((await db.journees.bulkGet(JOURS_REELS)).map((j) => [j!.jour, j!.figee!]));
+
+    const resultat = await retirerDonneesDemo();
+    expect(resultat.journeesRefigees).toEqual(JOURS_REELS);
+
+    const parametres = await lireParametres();
+    const operations = await db.operations.toArray();
+    const depots = await db.depots.toArray();
+    const journees = await db.journees.toArray();
+    expect(operations.every((o) => o.demo !== true)).toBe(true);
+    expect(operations).toHaveLength(4);
+    expect(journees.map((j) => j.jour)).toEqual(JOURS_REELS);
+
+    JOURS_REELS.forEach((jour, i) => {
+      const journee = journees.find((j) => j.jour === jour)!;
+      expect(journee.statut).toBe('cloturee');
+      const recap = recapJournee(jour, operations, depots, journee, parametres);
+      expect(recap.figee).toBe(true);
+      // Montants figés = historique réel : 100 € d'envoi WU par jour réel antérieur.
+      expect(recap.parOperateur.WU.ouvertureCentimes).toBe(i * 10_000);
+      expect(recap.global.ouvertureCentimes).toBe(i * 10_000);
+      expect(recap.parOperateur.RIA.ouvertureCentimes).toBe(0);
+      expect(recap.global.clotureCalculeeCentimes).toBe((i + 1) * 10_000);
+      expect(recap.ecartDepuisCloture).toMatchObject({ globalCentimes: 0, montantsModifies: false });
+      // L'ancien figeage est conservé dans l'historique de la journée.
+      expect(journee.historique.at(-1)).toMatchObject({
+        action: 'refigeage',
+        justification: 'Retrait des données de démonstration',
+        figeeAnterieure: figeesAvant.get(jour),
+      });
+    });
+
+    const alertes = detecterAlertes({ maintenant: new Date(), parametres, operations, depots, journees, lotsImport: [] });
+    expect(alertes.filter((a) => a.type === 'cloture_modifiee')).toEqual([]);
+
+    // Une entrée d'audit par journée refigée, plus l'entrée de retrait qui les nomme.
+    const refigeages = await db.audit.where('action').equals('refigeage').toArray();
+    expect(refigeages.map((e) => e.entiteId)).toEqual(JOURS_REELS);
+    expect(refigeages[0]).toMatchObject({ entite: 'journee', resume: expect.stringMatching(/Retrait des données de démonstration/) as string });
+    const purge = (await db.audit.where('action').equals('purge').toArray()).at(-1)!;
+    expect(purge.resume).toMatch(/4 journées clôturées refigées/);
+  });
+
+  it('préserve un écart réel apparu depuis la clôture (écriture antérieure réelle)', async () => {
+    const { retirerDonneesDemo } = await import('./demo');
+    const { rouvrirJournee, cloturerJournee } = await import('./journees');
+    const { creerOperation } = await import('./operations');
+    await scenario();
+    // Le 25/11 est rouvert, reçoit +50 € RIA, puis reclôturé ; le 26/11 (clôturé avant) diverge.
+    await rouvrirJournee('2026-11-25', 'Envoi oublié ce jour-là');
+    await creerOperation({ dateHeure: '2026-11-25T11:00:00.000Z', operateur: 'RIA', type: 'ENVOI', montantCentimes: 5_000 });
+    await cloturerJournee('2026-11-25');
+
+    await retirerDonneesDemo();
+
+    const parametres = await lireParametres();
+    const operations = await db.operations.toArray();
+    const j26 = (await db.journees.get('2026-11-26'))!;
+    const recap = recapJournee('2026-11-26', operations, [], j26, parametres);
+    // Le refigeage ne retire que la part de la démo : l'écart réel (+50 € RIA) reste signalé.
+    expect(recap.parOperateur.RIA.ouvertureCentimes).toBe(0);
+    expect(recap.ecartDepuisCloture).toMatchObject({ globalCentimes: 5_000, montantsModifies: true });
   });
 });

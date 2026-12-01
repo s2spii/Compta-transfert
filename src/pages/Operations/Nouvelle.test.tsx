@@ -137,3 +137,27 @@ describe('Nouvelle opération', () => {
     expect(screen.queryByRole('dialog', { name: /antérieure à une clôture/i })).toBeNull();
   });
 });
+
+describe('Nouvelle opération — double déclenchement (revue K, défaut n° 2)', () => {
+  it('un double clic sur « Enregistrer » ne crée qu’une seule opération', async () => {
+    const utilisateur = userEvent.setup();
+    rendreAvecRoutes(routes, '/operations/nouvelle');
+    await saisirRapide(utilisateur);
+    await utilisateur.dblClick(screen.getByRole('button', { name: 'Enregistrer' }));
+    await waitFor(async () => expect(await db.operations.count()).toBeGreaterThan(0));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(await db.operations.count()).toBe(1);
+  });
+
+  it('deux soumissions dans la même tâche (avant tout rendu) ne créent qu’une seule opération', async () => {
+    const utilisateur = userEvent.setup();
+    rendreAvecRoutes(routes, '/operations/nouvelle');
+    await saisirRapide(utilisateur);
+    const bouton = screen.getByRole('button', { name: 'Enregistrer et saisir une autre' });
+    bouton.click();
+    bouton.click();
+    await waitFor(async () => expect(await db.operations.count()).toBeGreaterThan(0));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(await db.operations.count()).toBe(1);
+  });
+});

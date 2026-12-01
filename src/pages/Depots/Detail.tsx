@@ -22,6 +22,7 @@ import { ConfirmerDialogue } from '@/ui/Dialogue';
 import { EtatVide, Squelette } from '@/ui/Etats';
 import { MontantAffiche } from '@/ui/MontantAffiche';
 import { EnTetePage } from '@/ui/Navigation';
+import { useActionUnique } from '@/ui/actionUnique';
 import { useToast } from '@/ui/Toasts';
 import { DetailEntreeAudit } from '../Audit/DiffAudit';
 import { LIBELLES_ACTION_AUDIT } from '../Audit/outils';
@@ -126,6 +127,8 @@ export default function PageDetailDepot() {
   const [edition, setEdition] = useState(false);
   const [dialogue, setDialogue] = useState<'annuler' | 'supprimer' | null>(null);
   const confirmationAnterieure = useConfirmationEcritureAnterieure();
+  // Revue K (défaut n° 2) : une restauration à la fois (verrou synchrone posé avant la confirmation).
+  const restauration = useActionUnique();
   const parametres = useParametres();
 
   if (depot === undefined) return <Squelette lignes={5} libelle="Chargement du dépôt…" />;
@@ -144,15 +147,18 @@ export default function PageDetailDepot() {
   // D-19 : un dépôt qui réduit la balance, daté d'avant une clôture, change l'ouverture des journées clôturées suivantes.
   const compte = depot.statut === 'valide' && (parametres?.depotsReduisentBalance ?? true);
 
-  async function restaurer() {
+  function restaurer() {
     if (!depot) return;
-    try {
-      if (compte && !(await confirmationAnterieure.confirmer([depot.jour]))) return;
-      await restaurerDepot(depot.id, { versionAttendue: depot.version });
-      toast.succes('Dépôt restauré');
-    } catch (e) {
-      toast.erreur(messageErreur(e));
-    }
+    const cible = depot;
+    void restauration.executer(async () => {
+      try {
+        if (compte && !(await confirmationAnterieure.confirmer([cible.jour]))) return;
+        await restaurerDepot(cible.id, { versionAttendue: cible.version });
+        toast.succes('Dépôt restauré');
+      } catch (e) {
+        toast.erreur(messageErreur(e));
+      }
+    });
   }
 
   if (edition) {
@@ -177,7 +183,7 @@ export default function PageDetailDepot() {
             {modifiable ? <Bouton onClick={() => setEdition(true)}>Modifier</Bouton> : null}
             {modifiable ? <Bouton onClick={() => setDialogue('annuler')}>Annuler le dépôt</Bouton> : null}
             {dansCorbeille ? (
-              <Bouton variante="principal" onClick={() => void restaurer()}>
+              <Bouton variante="principal" onClick={restaurer} chargement={restauration.enCours}>
                 Restaurer
               </Bouton>
             ) : (

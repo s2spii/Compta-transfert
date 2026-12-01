@@ -26,6 +26,7 @@ export const LIBELLES_ACTION_AUDIT: Record<ActionAudit, string> = {
   sauvegarde: 'Sauvegarde',
   restauration_sauvegarde: 'Restauration de sauvegarde',
   verrouillage: 'Verrouillage',
+  refigeage: 'Montants figés recalculés',
 };
 
 export const LIBELLES_ENTITE_AUDIT: Record<EntiteAudit, string> = {

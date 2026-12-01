@@ -1,6 +1,10 @@
 /**
  * Listes détaillées et modifiables des opérations et des dépôts d'une journée : liens vers le
  * détail, validation / annulation (avec motif) / suppression via les repositories.
+ *
+ * D-19 (revue K, défaut n° 3) : valider un brouillon daté d'avant une journée clôturée demande
+ * confirmation ; annuler ou supprimer une opération validée (ou un dépôt qui réduit la balance)
+ * l'annonce dans le dialogue. Un double clic ne valide qu'une fois (verrou synchrone).
  */
 import { useState } from 'react';
 import { Link } from 'react-router';
@@ -12,7 +16,9 @@ import { formaterHeure } from '@/domaine/dates';
 import { LIBELLES_OPERATEUR, LIBELLES_TYPE } from '@/domaine/operateurs';
 import type { Depot, Operation } from '@/domaine/types';
 import { messageErreur } from '@/donnees/erreurs';
+import { useParametres } from '@/donnees/hooks';
 import { LONGUEUR_MIN_MOTIF } from '@/donnees/operations';
+import { useActionUnique } from '@/ui/actionUnique';
 import { ActionsRepliees } from '@/ui/ActionsRepliees';
 import { BadgeOperateur, BadgeStatut } from '@/ui/Badge';
 import { Bouton, LienBouton } from '@/ui/Bouton';
@@ -23,6 +29,7 @@ import { IconePlus } from '@/ui/icones';
 import { MontantAffiche } from '@/ui/MontantAffiche';
 import { Tableau, type ColonneTableau } from '@/ui/Tableau';
 import { useToast } from '@/ui/Toasts';
+import { AvertissementJoursClotures, useConfirmationEcritureAnterieure } from './ConfirmationAnterieure';
 
 type Cible =
   | { sorte: 'annuler-operation'; operation: Operation }
@@ -48,21 +55,35 @@ function descriptionDepot(d: Depot): string {
 
 export function ListesJour({ jour, operations, depots, modifiable }: PropsListesJour) {
   const toast = useToast();
+  const parametres = useParametres();
   const [cible, setCible] = useState<Cible | null>(null);
+  const confirmationAnterieure = useConfirmationEcritureAnterieure();
+  const validation = useActionUnique();
+  // Un dépôt annulé ou supprimé ne change l'ouverture des journées suivantes que s'il réduit la balance (D-05.6).
+  const depotsComptent = parametres?.depotsReduisentBalance ?? true;
 
-  async function valider(o: Operation) {
-    try {
-      await validerOperation(o.id, { versionAttendue: o.version });
-      toast.succes('Opération validée');
-    } catch (e) {
-      toast.erreur(messageErreur(e));
-    }
+  function valider(o: Operation) {
+    void validation.executer(async () => {
+      try {
+        if (!(await confirmationAnterieure.confirmer([o.jour]))) return;
+        await validerOperation(o.id, { versionAttendue: o.version });
+        toast.succes('Opération validée');
+      } catch (e) {
+        toast.erreur(messageErreur(e));
+      }
+    }, o.id);
   }
 
   const boutonsOperation = (o: Operation) => (
     <>
       {o.statut === 'brouillon' ? (
-        <Bouton variante="secondaire" aria-label={`Valider l’opération : ${descriptionOperation(o)}`} onClick={() => void valider(o)}>
+        <Bouton
+          variante="secondaire"
+          aria-label={`Valider l’opération : ${descriptionOperation(o)}`}
+          onClick={() => valider(o)}
+          chargement={validation.cle === o.id}
+          disabled={validation.enCours}
+        >
           Valider
         </Bouton>
       ) : null}
@@ -221,7 +242,12 @@ export function ListesJour({ jour, operations, depots, modifiable }: PropsListes
         ouvert={cible?.sorte === 'annuler-operation'}
         onFermer={fermer}
         titre="Annuler cette opération ?"
-        message="Elle restera visible mais ne comptera plus dans les balances."
+        message={
+          <>
+            <p>Elle restera visible mais ne comptera plus dans les balances.</p>
+            {cible?.sorte === 'annuler-operation' && cible.operation.statut === 'validee' ? <AvertissementJoursClotures jours={[cible.operation.jour]} /> : null}
+          </>
+        }
         libelleConfirmer="Annuler l’opération"
         libelleAnnuler="Garder l’opération"
         justification={{ libelle: 'Motif de l’annulation', minimum: LONGUEUR_MIN_MOTIF }}
@@ -235,7 +261,12 @@ export function ListesJour({ jour, operations, depots, modifiable }: PropsListes
         ouvert={cible?.sorte === 'supprimer-operation'}
         onFermer={fermer}
         titre="Supprimer cette opération ?"
-        message="Elle sera placée dans la corbeille et ne comptera plus dans les balances. Vous pourrez la restaurer."
+        message={
+          <>
+            <p>Elle sera placée dans la corbeille et ne comptera plus dans les balances. Vous pourrez la restaurer.</p>
+            {cible?.sorte === 'supprimer-operation' && cible.operation.statut === 'validee' ? <AvertissementJoursClotures jours={[cible.operation.jour]} /> : null}
+          </>
+        }
         libelleConfirmer="Supprimer"
         libelleAnnuler="Garder l’opération"
         onConfirmer={async () => {
@@ -248,7 +279,12 @@ export function ListesJour({ jour, operations, depots, modifiable }: PropsListes
         ouvert={cible?.sorte === 'annuler-depot'}
         onFermer={fermer}
         titre="Annuler ce dépôt ?"
-        message="Il restera visible mais ne comptera plus dans les balances."
+        message={
+          <>
+            <p>Il restera visible mais ne comptera plus dans les balances.</p>
+            {cible?.sorte === 'annuler-depot' && cible.depot.statut === 'valide' && depotsComptent ? <AvertissementJoursClotures jours={[cible.depot.jour]} /> : null}
+          </>
+        }
         libelleConfirmer="Annuler le dépôt"
         libelleAnnuler="Garder le dépôt"
         justification={{ libelle: 'Motif de l’annulation', minimum: LONGUEUR_MIN_MOTIF }}
@@ -262,7 +298,12 @@ export function ListesJour({ jour, operations, depots, modifiable }: PropsListes
         ouvert={cible?.sorte === 'supprimer-depot'}
         onFermer={fermer}
         titre="Supprimer ce dépôt ?"
-        message="Il sera placé dans la corbeille et ne comptera plus dans les balances. Vous pourrez le restaurer."
+        message={
+          <>
+            <p>Il sera placé dans la corbeille et ne comptera plus dans les balances. Vous pourrez le restaurer.</p>
+            {cible?.sorte === 'supprimer-depot' && cible.depot.statut === 'valide' && depotsComptent ? <AvertissementJoursClotures jours={[cible.depot.jour]} /> : null}
+          </>
+        }
         libelleConfirmer="Supprimer"
         libelleAnnuler="Garder le dépôt"
         onConfirmer={async () => {
@@ -271,6 +312,7 @@ export function ListesJour({ jour, operations, depots, modifiable }: PropsListes
           toast.succes('Dépôt supprimé');
         }}
       />
+      {confirmationAnterieure.dialogue}
     </>
   );
 }

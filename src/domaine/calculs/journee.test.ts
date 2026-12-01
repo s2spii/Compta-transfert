@@ -203,7 +203,13 @@ describe('montants figés à la clôture (revue #8)', () => {
     const avant = recapJournee(JOUR, ops, [depotJour], journee, p);
     expect(avant.parOperateur.WU.ecartCentimes).toBe(0);
     expect(avant.figee).toBe(true);
-    expect(avant.ecartDepuisCloture).toEqual({ parOperateur: { WU: 0, RIA: 0, MG: 0 }, globalCentimes: 0, parametresModifies: false });
+    expect(avant.ecartDepuisCloture).toEqual({
+      parOperateur: { WU: 0, RIA: 0, MG: 0 },
+      globalCentimes: 0,
+      parametresModifies: false,
+      montantsModifies: false,
+      causes: { ecritures: false, parametres: false },
+    });
 
     // +100 € sur la veille (journée rouverte) : la journée clôturée ne bouge pas, l'écart depuis la clôture apparaît.
     const ajout = fabriquerOperation({ operateur: 'WU', dateHeure: '2026-11-30T15:00:00.000Z', montantCentimes: 10_000 });
@@ -213,7 +219,13 @@ describe('montants figés à la clôture (revue #8)', () => {
     expect(apres.parOperateur.WU.ecartCentimes).toBe(0);
     expect(apres.parOperateur.WU.ecartHorsTolerance).toBe(false);
     expect(apres.aDesEcarts).toBe(false);
-    expect(apres.ecartDepuisCloture).toEqual({ parOperateur: { WU: 10_000, RIA: 0, MG: 0 }, globalCentimes: 10_000, parametresModifies: false });
+    expect(apres.ecartDepuisCloture).toEqual({
+      parOperateur: { WU: 10_000, RIA: 0, MG: 0 },
+      globalCentimes: 10_000,
+      parametresModifies: false,
+      montantsModifies: true,
+      causes: { ecritures: true, parametres: false },
+    });
   });
 
   it('un changement de paramètre de calcul ne modifie pas la journée clôturée, mais est signalé', () => {
@@ -224,7 +236,57 @@ describe('montants figés à la clôture (revue #8)', () => {
     expect(r.parOperateur.WU.clotureCalculeeCentimes).toBe(figee.parOperateur.WU.clotureCalculeeCentimes);
     expect(r.parOperateur.WU.ecartCentimes).toBe(0);
     // Recalcul : +500 de frais WU, +5 000 et +1 000 de dépôts non déduits.
-    expect(r.ecartDepuisCloture).toEqual({ parOperateur: { WU: 5_500, RIA: 0, MG: 1_000 }, globalCentimes: 6_500, parametresModifies: true });
+    expect(r.ecartDepuisCloture).toEqual({
+      parOperateur: { WU: 5_500, RIA: 0, MG: 1_000 },
+      globalCentimes: 6_500,
+      parametresModifies: true,
+      montantsModifies: true,
+      causes: { ecritures: false, parametres: true },
+    });
+  });
+
+  it('un paramètre modifié sans effet sur les montants n’est pas un écart (revue K, défaut n° 5)', () => {
+    const figee = figerCloture(JOUR, ops, [depotJour], p, '2026-12-01T20:00:00.000Z');
+    const journee = fabriquerJournee({ jour: JOUR, statut: 'cloturee', balancesConstatees: constatees, figee });
+    // Aucun envoi RIA compté : intégrer ses frais ne change aucun montant.
+    const autres = parametres({ fraisDansBalance: { ...p.fraisDansBalance, RIA: 'frais' } });
+    expect(recapJournee(JOUR, ops, [depotJour], journee, autres).ecartDepuisCloture).toEqual({
+      parOperateur: { WU: 0, RIA: 0, MG: 0 },
+      globalCentimes: 0,
+      parametresModifies: true,
+      montantsModifies: false,
+      causes: { ecritures: false, parametres: false },
+    });
+  });
+
+  it('paramètre ET écriture antérieure : les deux causes sont identifiées (défaut n° 5)', () => {
+    const figee = figerCloture(JOUR, ops, [depotJour], p, '2026-12-01T20:00:00.000Z');
+    const journee = fabriquerJournee({ jour: JOUR, statut: 'cloturee', balancesConstatees: constatees, figee });
+    const autres = parametres({ fraisDansBalance: { ...p.fraisDansBalance, WU: 'frais' } });
+    const ajout = fabriquerOperation({ operateur: 'MG', dateHeure: '2026-11-30T15:00:00.000Z', montantCentimes: 1_000 });
+    expect(recapJournee(JOUR, [...ops, ajout], [depotJour], journee, autres).ecartDepuisCloture).toEqual({
+      parOperateur: { WU: 500, RIA: 0, MG: 1_000 },
+      globalCentimes: 1_500,
+      parametresModifies: true,
+      montantsModifies: true,
+      causes: { ecritures: true, parametres: true },
+    });
+  });
+
+  it('une ouverture modifiée compte comme un montant modifié, même si la clôture calculée est inchangée (défaut n° 5)', () => {
+    const figee = figerCloture(JOUR, ops, [depotJour], p, '2026-12-01T20:00:00.000Z');
+    const journee = fabriquerJournee({ jour: JOUR, statut: 'cloturee', balancesConstatees: constatees, figee });
+    // −5 € de réception WU la veille, +5 € de frais WU intégrés le jour même : la clôture ne bouge pas.
+    const autres = parametres({ fraisDansBalance: { ...p.fraisDansBalance, WU: 'frais' } });
+    const ajout = fabriquerOperation({ operateur: 'WU', type: 'RECEPTION', dateHeure: '2026-11-30T15:00:00.000Z', montantCentimes: 500 });
+    const r = recapJournee(JOUR, [...ops, ajout], [depotJour], journee, autres);
+    expect(r.ecartDepuisCloture).toEqual({
+      parOperateur: { WU: 0, RIA: 0, MG: 0 },
+      globalCentimes: 0,
+      parametresModifies: true,
+      montantsModifies: true,
+      causes: { ecritures: true, parametres: true },
+    });
   });
 
   it('une journée clôturée sans montants figés (données antérieures) reste recalculée', () => {

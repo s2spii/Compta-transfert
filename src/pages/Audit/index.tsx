@@ -20,6 +20,7 @@ import { EtatVide, Squelette } from '@/ui/Etats';
 import { IconeAudit, IconeTelecharger } from '@/ui/icones';
 import { BarreFiltres, EnTetePage, Pagination } from '@/ui/Navigation';
 import { SelecteurDate } from '@/ui/SelecteurDate';
+import { useActionUnique } from '@/ui/actionUnique';
 import { useToast } from '@/ui/Toasts';
 import { useTexteDiffere } from '../Recherche/useTexteDiffere';
 import { DetailEntreeAudit } from './DiffAudit';
@@ -90,7 +91,9 @@ export default function PageAudit() {
   const page = Math.max(1, Number.parseInt(params.get('page') ?? '1', 10) || 1);
   const offset = (page - 1) * TAILLE_PAGE;
   const resultat = useJournal(filtres, offset);
-  const [export_, setExport] = useState(false);
+  // Revue K (défaut n° 2) : un export à la fois (verrou synchrone, double clic) ; il écrit dans l'audit.
+  const actionExport = useActionUnique();
+  const export_ = actionExport.enCours;
 
   function changer(modifs: Partial<FiltresAuditUrl>) {
     setParams(filtresVersUrl({ ...filtres, ...modifs }), { replace: true });
@@ -106,17 +109,16 @@ export default function PageAudit() {
     setParams(p);
   }
 
-  async function exporter() {
-    setExport(true);
-    try {
-      const lignes = (await listerAudit(filtresVersRequete(filtres), { limite: TOUT })).elements;
-      await exporterCsv({ colonnes: colonnesAudit, lignes, nomFichier: 'Journal d’audit', objet: 'journal d’audit', filtres });
-      toast.succes(`Journal exporté (${pluriel(lignes.length, 'entrée')})`);
-    } catch (e) {
-      toast.erreur(messageErreur(e));
-    } finally {
-      setExport(false);
-    }
+  function exporter() {
+    return actionExport.executer(async () => {
+      try {
+        const lignes = (await listerAudit(filtresVersRequete(filtres), { limite: TOUT })).elements;
+        await exporterCsv({ colonnes: colonnesAudit, lignes, nomFichier: 'Journal d’audit', objet: 'journal d’audit', filtres });
+        toast.succes(`Journal exporté (${pluriel(lignes.length, 'entrée')})`);
+      } catch (e) {
+        toast.erreur(messageErreur(e));
+      }
+    });
   }
 
   return (

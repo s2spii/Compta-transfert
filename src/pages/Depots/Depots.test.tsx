@@ -150,6 +150,45 @@ describe('FormulaireDepot — dépôt antérieur à une clôture (D-19)', () => 
   });
 });
 
+describe('FormulaireDepot — double déclenchement (revue K, défaut n° 2)', () => {
+  it('un double clic sur « Enregistrer le dépôt » ne crée qu’un seul dépôt', async () => {
+    const user = userEvent.setup();
+    monter(<FormulaireDepot />);
+    await user.type(screen.getByLabelText(/Montant déposé/), '100');
+    await user.dblClick(screen.getByRole('button', { name: 'Enregistrer le dépôt' }));
+    await waitFor(async () => expect(await db.depots.count()).toBeGreaterThan(0));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(await db.depots.count()).toBe(1);
+  });
+
+  it('deux soumissions dans la même tâche (avant tout rendu) ne créent qu’un seul dépôt', async () => {
+    const user = userEvent.setup();
+    monter(<FormulaireDepot />);
+    await user.type(screen.getByLabelText(/Montant déposé/), '100');
+    const bouton = screen.getByRole('button', { name: 'Enregistrer le dépôt' });
+    bouton.click();
+    bouton.click();
+    await waitFor(async () => expect(await db.depots.count()).toBeGreaterThan(0));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(await db.depots.count()).toBe(1);
+  });
+
+  it('après « Annuler » dans la confirmation D-19, le formulaire peut être soumis à nouveau', async () => {
+    const { cloturerJournee } = await import('@/donnees/journees');
+    const { decalerJour } = await import('@/domaine/dates');
+    await cloturerJournee(decalerJour(aujourdhui(), -1));
+    const user = userEvent.setup();
+    monter(<FormulaireDepot jour={decalerJour(aujourdhui(), -2)} />);
+    await user.type(screen.getByRole('textbox', { name: /Montant déposé/ }), '50');
+    const bouton = screen.getByRole('button', { name: 'Enregistrer le dépôt' });
+    await user.click(bouton);
+    await user.click(within(await screen.findByRole('dialog', { name: /antérieure à une clôture/i })).getByRole('button', { name: 'Annuler' }));
+    await user.click(bouton);
+    await user.click(within(await screen.findByRole('dialog', { name: /antérieure à une clôture/i })).getByRole('button', { name: 'Enregistrer quand même' }));
+    await waitFor(async () => expect(await db.depots.count()).toBe(1));
+  });
+});
+
 describe('FormulaireDepot — justificatif', () => {
   it('refuse un fichier de plus de 10 Mo et n’affiche pas d’aperçu', async () => {
     const user = userEvent.setup();

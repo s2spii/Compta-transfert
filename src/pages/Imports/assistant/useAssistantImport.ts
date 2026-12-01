@@ -320,6 +320,9 @@ export function useAssistantImport(): { etat: EtatAssistant; actions: ActionsAss
       importer: async () => {
         const e = courant.current;
         if (!e.fichier || !e.verification || !e.analyse) return;
+        // Revue K (défaut n° 2) : verrou synchrone (`courant` est une ref) : un second déclenchement
+        // pendant l'enregistrement, ou après, ne crée pas un second lot.
+        if (e.travail !== null || e.lotId !== null) return;
         travail('Enregistrement en brouillon…');
         try {
           const { lot } = await importerEnBrouillon({

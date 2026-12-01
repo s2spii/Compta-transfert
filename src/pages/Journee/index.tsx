@@ -3,7 +3,6 @@
  * clôture / réouverture, comparaisons et exports.
  * Routes : `/journee` (aujourd'hui) et `/journee/:jour` (`YYYY-MM-DD`).
  */
-import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { chemins } from '@/chemins';
 import { aujourdhui, decalerJour, estJourValide, formaterJour } from '@/domaine/dates';
@@ -19,6 +18,7 @@ import { EnTetePage } from '@/ui/Navigation';
 import { SelecteurDate } from '@/ui/SelecteurDate';
 import { Squelette } from '@/ui/Etats';
 import { MontantAffiche } from '@/ui/MontantAffiche';
+import { useActionUnique } from '@/ui/actionUnique';
 import { useToast } from '@/ui/Toasts';
 import { ClotureJournee } from './ClotureJournee';
 import { EcartDepuisCloture } from './EcartDepuisCloture';
@@ -38,7 +38,9 @@ export default function PageJournee() {
 function ContenuJournee({ jour }: { jour: string }) {
   const naviguer = useNavigate();
   const toast = useToast();
-  const [exportEnCours, setExportEnCours] = useState<'csv' | 'pdf' | null>(null);
+  // Revue K (défaut n° 2) : un export à la fois (verrou synchrone, double clic) ; il écrit dans l'audit.
+  const actionExport = useActionUnique();
+  const exportEnCours = actionExport.cle;
   const parametres = useParametres();
   const recap = useRecapJournee(jour);
   const journee = useJournee(jour);
@@ -50,17 +52,16 @@ function ContenuJournee({ jour }: { jour: string }) {
   const auJourdhui = aujourdhui();
   const allerA = (j: string) => void naviguer(chemins.journee(j === auJourdhui ? undefined : j));
 
-  async function exporter(format: 'csv' | 'pdf') {
-    if (!recap || !operations || !page) return;
-    setExportEnCours(format);
-    try {
-      await exporterJournee(format, recap, operations, page.elements);
-      toast.succes(format === 'csv' ? 'Export CSV de la journée téléchargé' : 'Export PDF de la journée téléchargé');
-    } catch (e) {
-      toast.erreur(messageErreur(e));
-    } finally {
-      setExportEnCours(null);
-    }
+  function exporter(format: 'csv' | 'pdf') {
+    return actionExport.executer(async () => {
+      if (!recap || !operations || !page) return;
+      try {
+        await exporterJournee(format, recap, operations, page.elements);
+        toast.succes(format === 'csv' ? 'Export CSV de la journée téléchargé' : 'Export PDF de la journée téléchargé');
+      } catch (e) {
+        toast.erreur(messageErreur(e));
+      }
+    }, format);
   }
 
   const pret = recap && journee && operations && page && comparaisons && parametres && rapprochement;

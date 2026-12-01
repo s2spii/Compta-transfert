@@ -39,13 +39,28 @@ export async function listerJournees(periode?: Partial<Periode>): Promise<Journe
     .toArray();
 }
 
+/** Journée clôturée postérieure à une écriture (confirmation D-19). */
+export interface JourneeClotureeApres {
+  jour: Jour;
+  /**
+   * Vrai si elle porte des montants figés (conservés, l'écart sera signalé) ; faux pour une
+   * journée clôturée avant D-19 ou restaurée d'une ancienne sauvegarde (montants recalculés).
+   */
+  figee: boolean;
+}
+
 /**
  * Journées clôturées postérieures à `jour` (triées) : celles dont l'ouverture changerait si une
  * opération ou un dépôt daté de `jour` était créé ou modifié (D-19, confirmation dans l'interface).
  */
-export async function joursCloturesApres(jour: Jour): Promise<Jour[]> {
+export async function journeesClotureesApres(jour: Jour): Promise<JourneeClotureeApres[]> {
   const journees = await db.journees.where('jour').above(jour).toArray();
-  return journees.filter((j) => j.statut === 'cloturee').map((j) => j.jour);
+  return journees.filter((j) => j.statut === 'cloturee').map((j) => ({ jour: j.jour, figee: j.figee !== undefined }));
+}
+
+/** Jours des journées clôturées postérieures à `jour` (voir `journeesClotureesApres`). */
+export async function joursCloturesApres(jour: Jour): Promise<Jour[]> {
+  return (await journeesClotureesApres(jour)).map((j) => j.jour);
 }
 
 export async function estJourneeCloturee(jour: Jour): Promise<boolean> {

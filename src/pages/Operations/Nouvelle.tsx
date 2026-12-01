@@ -12,6 +12,7 @@ import { TYPES_OPERATION, type Operation } from '@/domaine/types';
 import { ErreurJourneeCloturee, ErreurValidation, messageErreur } from '@/donnees/erreurs';
 import { useParametres } from '@/donnees/hooks';
 import { creerOperation, trouverDoublonsPotentiels } from '@/donnees/operations';
+import { useActionUnique } from '@/ui/actionUnique';
 import { BadgeStatut } from '@/ui/Badge';
 import { Bouton, LienBouton } from '@/ui/Bouton';
 import { Carte } from '@/ui/Carte';
@@ -56,7 +57,8 @@ export default function PageNouvelleOperation() {
   const { valeur, setValeur } = brouillon;
 
   const [erreurs, setErreurs] = useState<ErreursOperation>({});
-  const [enCours, setEnCours] = useState<'simple' | 'autre' | null>(null);
+  // Revue K (défaut n° 2) : un seul enregistrement à la fois (verrou synchrone, double clic).
+  const action = useActionUnique();
   const [doublons, setDoublons] = useState<DoublonsDetectes | null>(null);
   const [jourCloture, setJourCloture] = useState<ErreurJourneeCloturee | null>(null);
   const [declencheurFocus, setDeclencheurFocus] = useState(0);
@@ -102,39 +104,32 @@ export default function PageNouvelleOperation() {
     }
   }
 
-  async function enregistrer(autre: boolean) {
-    if (enCours) return;
-    const resultat = construireSaisie(valeur);
-    if (!resultat.ok) {
-      setErreurs(resultat.erreurs);
-      return;
-    }
-    setErreurs({});
-    setEnCours(autre ? 'autre' : 'simple');
-    try {
-      const d = await trouverDoublonsPotentiels(resultat.saisie);
-      if (d.niveau) {
-        setDoublons({ autre, saisie: resultat.saisie, niveau: d.niveau, existants: d.niveau === 'fort' ? d.forts : d.probables });
+  function enregistrer(autre: boolean) {
+    return action.executer(async () => {
+      const resultat = construireSaisie(valeur);
+      if (!resultat.ok) {
+        setErreurs(resultat.erreurs);
         return;
       }
-      await ecrire(resultat.saisie, autre);
-    } catch (e) {
-      toast.erreur(messageErreur(e));
-    } finally {
-      setEnCours(null);
-    }
+      setErreurs({});
+      try {
+        const d = await trouverDoublonsPotentiels(resultat.saisie);
+        if (d.niveau) {
+          setDoublons({ autre, saisie: resultat.saisie, niveau: d.niveau, existants: d.niveau === 'fort' ? d.forts : d.probables });
+          return;
+        }
+        await ecrire(resultat.saisie, autre);
+      } catch (e) {
+        toast.erreur(messageErreur(e));
+      }
+    }, autre ? 'autre' : 'simple');
   }
 
-  async function enregistrerQuandMeme() {
+  function enregistrerQuandMeme() {
     if (!doublons) return;
     const { saisie, autre } = doublons;
     setDoublons(null);
-    setEnCours(autre ? 'autre' : 'simple');
-    try {
-      await ecrire(saisie, autre);
-    } finally {
-      setEnCours(null);
-    }
+    void action.executer(() => ecrire(saisie, autre), autre ? 'autre' : 'simple');
   }
 
   return (
@@ -187,10 +182,10 @@ export default function PageNouvelleOperation() {
             declencheurFocus={declencheurFocus}
           />
           <div className="mt-6 flex flex-col gap-2 sm:flex-row">
-            <Bouton type="submit" variante="principal" taille="grand" chargement={enCours === 'simple'} disabled={enCours !== null} className="sm:flex-1">
+            <Bouton type="submit" variante="principal" taille="grand" chargement={action.cle === 'simple'} disabled={action.enCours} className="sm:flex-1">
               Enregistrer
             </Bouton>
-            <Bouton taille="grand" onClick={() => void enregistrer(true)} chargement={enCours === 'autre'} disabled={enCours !== null} className="sm:flex-1">
+            <Bouton taille="grand" onClick={() => void enregistrer(true)} chargement={action.cle === 'autre'} disabled={action.enCours} className="sm:flex-1">
               Enregistrer et saisir une autre
             </Bouton>
           </div>
@@ -214,7 +209,7 @@ export default function PageNouvelleOperation() {
             <Bouton onClick={() => setDoublons(null)} data-action-principale>
               Annuler
             </Bouton>
-            <Bouton variante={doublons?.niveau === 'fort' ? 'danger' : 'principal'} onClick={() => void enregistrerQuandMeme()}>
+            <Bouton variante={doublons?.niveau === 'fort' ? 'danger' : 'principal'} onClick={enregistrerQuandMeme}>
               Enregistrer quand même
             </Bouton>
           </>

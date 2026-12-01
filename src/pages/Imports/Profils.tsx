@@ -22,6 +22,7 @@ import { ConfirmerDialogue } from '@/ui/Dialogue';
 import { EtatVide, Squelette } from '@/ui/Etats';
 import { IconePlus, IconeTelecharger } from '@/ui/icones';
 import { EnTetePage } from '@/ui/Navigation';
+import { useActionUnique } from '@/ui/actionUnique';
 import { useToast } from '@/ui/Toasts';
 import { useProfilsDisponibles } from './hooks';
 import { EditeurProfil, type ProprietesEditeurProfil } from './profils/EditeurProfil';
@@ -32,6 +33,8 @@ export default function PageProfilsImport() {
   const idImport = useId();
   const [edition, setEdition] = useState<ProprietesEditeurProfil['cible']>(null);
   const [aSupprimer, setASupprimer] = useState<ProfilImport | null>(null);
+  // Revue K (défaut n° 2) : duplication, export et import un à la fois (verrou synchrone, double clic).
+  const action = useActionUnique();
 
   const noms = (profils ?? []).map((p) => p.nom);
   const nomLibre = (nom: string) => {
@@ -40,39 +43,42 @@ export default function PageProfilsImport() {
     return candidat;
   };
 
-  const dupliquer = async (profil: ProfilImport) => {
-    try {
-      const copie = await creerProfil(donneesPourDuplication(profil, noms));
-      toast.succes(`Profil dupliqué : « ${copie.nom} »`, { action: { libelle: 'Modifier', onClick: () => setEdition({ mode: 'modification', profil: copie }) } });
-    } catch (e) {
-      toast.erreur(messageErreur(e));
-    }
-  };
-
-  const exporter = async (profil: ProfilImport) => {
-    try {
-      telechargerBlob(new Blob([exporterProfilJson(profil)], { type: 'application/json' }), nomFichierProfil(profil));
-      await journaliserExport({ format: 'json', objet: `profil d’import « ${profil.nom} »`, nombreLignes: 1 });
-      toast.succes('Profil exporté');
-    } catch (e) {
-      toast.erreur(messageErreur(e));
-    }
-  };
-
-  const importer = async (fichier: File) => {
-    try {
-      const lu = lireProfilJson(await fichier.text());
-      if (!lu.ok) {
-        toast.erreur(`Profil invalide : ${lu.erreurs.slice(0, 3).join(' ; ')}`, { duree: 0 });
-        return;
+  const dupliquer = (profil: ProfilImport) =>
+    action.executer(async () => {
+      try {
+        const copie = await creerProfil(donneesPourDuplication(profil, noms));
+        toast.succes(`Profil dupliqué : « ${copie.nom} »`, { action: { libelle: 'Modifier', onClick: () => setEdition({ mode: 'modification', profil: copie }) } });
+      } catch (e) {
+        toast.erreur(messageErreur(e));
       }
-      const donnees: DonneesProfil = { ...lu.donnees, nom: nomLibre(lu.donnees.nom) };
-      const profil = await creerProfil(donnees);
-      toast.succes(`Profil importé : « ${profil.nom} »`);
-    } catch (e) {
-      toast.erreur(messageErreur(e));
-    }
-  };
+    });
+
+  const exporter = (profil: ProfilImport) =>
+    action.executer(async () => {
+      try {
+        telechargerBlob(new Blob([exporterProfilJson(profil)], { type: 'application/json' }), nomFichierProfil(profil));
+        await journaliserExport({ format: 'json', objet: `profil d’import « ${profil.nom} »`, nombreLignes: 1 });
+        toast.succes('Profil exporté');
+      } catch (e) {
+        toast.erreur(messageErreur(e));
+      }
+    });
+
+  const importer = (fichier: File) =>
+    action.executer(async () => {
+      try {
+        const lu = lireProfilJson(await fichier.text());
+        if (!lu.ok) {
+          toast.erreur(`Profil invalide : ${lu.erreurs.slice(0, 3).join(' ; ')}`, { duree: 0 });
+          return;
+        }
+        const donnees: DonneesProfil = { ...lu.donnees, nom: nomLibre(lu.donnees.nom) };
+        const profil = await creerProfil(donnees);
+        toast.succes(`Profil importé : « ${profil.nom} »`);
+      } catch (e) {
+        toast.erreur(messageErreur(e));
+      }
+    });
 
   const propres = (profils ?? []).filter((p) => !p.predefini);
   const livres = (profils ?? []).filter((p) => p.predefini);

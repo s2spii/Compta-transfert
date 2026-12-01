@@ -9,11 +9,18 @@
 import { clsx } from 'clsx';
 import { useState, type FormEvent } from 'react';
 import { messageErreur } from '@/donnees/erreurs';
-import { enregistrerSauvegardeEffectuee, exporterSauvegarde, type FichierSauvegardeGenere, type FormatSauvegarde } from '@/sauvegarde/export';
+import {
+  enregistrerSauvegardeEffectuee,
+  exporterSauvegarde,
+  messagePiecesTelechargementSeul,
+  type FichierSauvegardeGenere,
+  type FormatSauvegarde,
+} from '@/sauvegarde/export';
 import { evaluerRobustesse, LONGUEUR_MIN_MOT_DE_PASSE, type Robustesse } from '@/securite/robustesse';
 import { Bouton } from '@/ui/Bouton';
 import { CaseACocher, ChampTexte } from '@/ui/Champ';
 import { Dialogue } from '@/ui/Dialogue';
+import { useActionUnique } from '@/ui/actionUnique';
 import { useToast } from '@/ui/Toasts';
 import { ChoixRadio } from './commun';
 
@@ -47,21 +54,32 @@ interface Telechargement {
   chiffre: boolean;
 }
 
+/** Revue K (D-16) : justificatifs d'un format non pris en charge, restaurables en téléchargement seul. */
+function NotePiecesTelechargementSeul({ fichier }: { fichier: FichierSauvegardeGenere }) {
+  const message = messagePiecesTelechargementSeul(fichier.piecesTelechargementSeul, 'export');
+  return message ? (
+    <p role="note" className="rounded-champ bg-attention-fond px-3 py-2 text-attention">
+      {message}
+    </p>
+  ) : null;
+}
+
 /** Étape « Le fichier a-t-il bien été enregistré ? » après un téléchargement. */
 function ConfirmationTelechargement({ telechargement, onFermer, onRetour }: { telechargement: Telechargement; onFermer: () => void; onRetour: () => void }) {
   const toast = useToast();
-  const [chargement, setChargement] = useState(false);
-  const confirmer = async () => {
-    setChargement(true);
-    try {
-      await enregistrerSauvegardeEffectuee(telechargement.fichier.meta, { format: telechargement.format, chiffre: telechargement.chiffre });
-      toast.succes(`Sauvegarde exportée : ${telechargement.fichier.nomFichier}`, { duree: 8000 });
-      onFermer();
-    } catch (erreur) {
-      toast.erreur(messageErreur(erreur));
-      setChargement(false);
-    }
-  };
+  // Revue K (défaut n° 2) : une seule confirmation (verrou synchrone, double clic).
+  const action = useActionUnique();
+  const chargement = action.enCours;
+  const confirmer = () =>
+    action.executer(async () => {
+      try {
+        await enregistrerSauvegardeEffectuee(telechargement.fichier.meta, { format: telechargement.format, chiffre: telechargement.chiffre });
+        toast.succes(`Sauvegarde exportée : ${telechargement.fichier.nomFichier}`, { duree: 8000 });
+        onFermer();
+      } catch (erreur) {
+        toast.erreur(messageErreur(erreur));
+      }
+    });
   return (
     <div className="flex flex-col gap-4">
       <p className="text-lg font-semibold">Le fichier a-t-il bien été enregistré ?</p>
@@ -70,6 +88,7 @@ function ConfirmationTelechargement({ telechargement, onFermer, onRetour }: { te
         dans vos téléchargements (ou à l’emplacement choisi) avant de confirmer : la date de dernière sauvegarde n’est enregistrée qu’après
         votre confirmation.
       </p>
+      <NotePiecesTelechargementSeul fichier={telechargement.fichier} />
       <div className="flex flex-wrap justify-end gap-2 border-t border-trait pt-4">
         <Bouton onClick={onRetour} disabled={chargement}>
           Non, recommencer
@@ -91,11 +110,17 @@ function FormulaireExport({ onFermer, onChargement }: { onFermer: () => void; on
   const [confirmation, setConfirmation] = useState('');
   const [afficher, setAfficher] = useState(false);
   const [erreurs, setErreurs] = useState<{ motDePasse?: string; confirmation?: string }>({});
-  const [chargement, setChargement] = useState(false);
+  // Revue K (défaut n° 2) : un seul export à la fois (verrou synchrone, double clic).
+  const action = useActionUnique();
+  const chargement = action.enCours;
   const robustesse = evaluerRobustesse(motDePasse);
 
-  const exporter = async (e: FormEvent) => {
+  const exporter = (e: FormEvent) => {
     e.preventDefault();
+    void action.executer(exporterUneFois);
+  };
+
+  const exporterUneFois = async () => {
     if (chiffrer) {
       const problemes: typeof erreurs = {};
       if (!robustesse.acceptable) problemes.motDePasse = `Mot de passe trop faible : au moins ${LONGUEUR_MIN_MOT_DE_PASSE} caractères, robustesse « Moyen » au minimum.`;
@@ -103,12 +128,12 @@ function FormulaireExport({ onFermer, onChargement }: { onFermer: () => void; on
       setErreurs(problemes);
       if (Object.keys(problemes).length > 0) return;
     }
-    setChargement(true);
     onChargement(true);
     try {
       const resultat = await exporterSauvegarde({ format, motDePasse: chiffrer ? motDePasse : undefined });
       if (resultat.statut === 'enregistree') {
-        toast.succes(`Sauvegarde exportée : ${resultat.fichier.nomFichier}`, { duree: 8000 });
+        const note = messagePiecesTelechargementSeul(resultat.fichier.piecesTelechargementSeul, 'export');
+        toast.succes(`Sauvegarde exportée : ${resultat.fichier.nomFichier}${note ? `. ${note}` : ''}`, { duree: note ? 15_000 : 8000 });
         onFermer();
       } else if (resultat.statut === 'telechargee') {
         setTelechargement({ fichier: resultat.fichier, format, chiffre: chiffrer });
@@ -116,7 +141,6 @@ function FormulaireExport({ onFermer, onChargement }: { onFermer: () => void; on
     } catch (erreur) {
       toast.erreur(messageErreur(erreur));
     } finally {
-      setChargement(false);
       onChargement(false);
     }
   };
@@ -135,7 +159,7 @@ function FormulaireExport({ onFermer, onChargement }: { onFermer: () => void; on
     );
   }
   return (
-    <form onSubmit={(e) => void exporter(e)} noValidate className="flex flex-col gap-5">
+    <form onSubmit={exporter} noValidate className="flex flex-col gap-5">
       <ChoixRadio
         legende="Format"
         options={[

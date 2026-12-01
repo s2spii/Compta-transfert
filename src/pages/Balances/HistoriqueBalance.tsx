@@ -22,6 +22,7 @@ import { MontantAffiche } from '@/ui/MontantAffiche';
 import { BarreFiltres, Pagination } from '@/ui/Navigation';
 import { SelecteurDate } from '@/ui/SelecteurDate';
 import { Tableau, type ColonneTableau } from '@/ui/Tableau';
+import { useActionUnique } from '@/ui/actionUnique';
 import { useToast } from '@/ui/Toasts';
 import { exporterHistorique } from './exportBalances';
 import {
@@ -90,7 +91,9 @@ export function HistoriqueBalance({ lignes, balances }: PropsHistoriqueBalance) 
   const toast = useToast();
   const [filtres, setFiltres] = useState<FiltresHistorique>(FILTRES_HISTORIQUE_VIDES);
   const [page, setPage] = useState({ cle: '', offset: 0 });
-  const [exportEnCours, setExportEnCours] = useState<'csv' | 'pdf' | null>(null);
+  // Revue K (défaut n° 2) : un export à la fois (verrou synchrone, double clic) ; il écrit dans l'audit.
+  const actionExport = useActionUnique();
+  const exportEnCours = actionExport.cle;
   // Le filtre texte est différé : la frappe reste fluide même avec un long historique.
   const referenceDifferee = useDeferredValue(filtres.reference);
   const filtresEffectifs = useMemo(() => ({ ...filtres, reference: referenceDifferee }), [filtres, referenceDifferee]);
@@ -103,16 +106,15 @@ export function HistoriqueBalance({ lignes, balances }: PropsHistoriqueBalance) 
 
   const maj = <K extends keyof FiltresHistorique>(cle: K, valeur: FiltresHistorique[K]) => setFiltres((f) => ({ ...f, [cle]: valeur }));
 
-  async function exporter(format: 'csv' | 'pdf') {
-    setExportEnCours(format);
-    try {
-      await exporterHistorique(format, filtrees, balances, filtresEffectifs);
-      toast.succes(format === 'csv' ? 'Export CSV des mouvements téléchargé' : 'Export PDF des mouvements téléchargé');
-    } catch (e) {
-      toast.erreur(messageErreur(e));
-    } finally {
-      setExportEnCours(null);
-    }
+  function exporter(format: 'csv' | 'pdf') {
+    return actionExport.executer(async () => {
+      try {
+        await exporterHistorique(format, filtrees, balances, filtresEffectifs);
+        toast.succes(format === 'csv' ? 'Export CSV des mouvements téléchargé' : 'Export PDF des mouvements téléchargé');
+      } catch (e) {
+        toast.erreur(messageErreur(e));
+      }
+    }, format);
   }
 
   const nonComptes = filtresEffectifs.statut !== '' ? filtrees.filter((l) => !l.comptee).length : 0;

@@ -19,6 +19,7 @@ const LIBELLES_EVENEMENT: Record<EvenementJournee['action'], string> = {
   cloture: 'Clôture',
   reouverture: 'Réouverture',
   saisie_constatee: 'Saisie des balances constatées',
+  refigeage: 'Montants figés recalculés',
 };
 
 export function MessageCloture({ recap }: { recap: RecapJournee }) {

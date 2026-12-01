@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes } from 'react-router';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { recapJournee } from '@/domaine/calculs/journee';
 import { formaterMontant } from '@/domaine/montants';
-import { viderBase } from '@/donnees/db';
+import { db, viderBase } from '@/donnees/db';
 import { creerDepot } from '@/donnees/depots';
 import { ErreurJourneeCloturee } from '@/donnees/erreurs';
 import { obtenirJournee } from '@/donnees/journees';
@@ -192,5 +192,77 @@ describe('Page Journée', () => {
       const ops = await listerToutesOperations();
       expect(ops.find((o) => o.operateur === 'MG')?.statut).toBe('annulee');
     });
+  });
+});
+
+describe('Page Journée — écritures antérieures à une clôture (revue K, défaut n° 3, D-19)', () => {
+  const ANTERIEUR = '2026-11-20';
+  const CLOTURE = '2026-11-21';
+
+  async function cloturerLendemain() {
+    const { cloturerJournee } = await import('@/donnees/journees');
+    await creerOperation({ dateHeure: `${CLOTURE}T09:00:00.000Z`, operateur: 'WU', type: 'ENVOI', montantCentimes: 5_000 });
+    await cloturerJournee(CLOTURE);
+  }
+
+  it('valider un brouillon d’un jour antérieur à une clôture demande confirmation, en nommant la journée', async () => {
+    const brouillon = await creerOperation({ dateHeure: `${ANTERIEUR}T09:00:00.000Z`, operateur: 'WU', type: 'ENVOI', montantCentimes: 10_000, statut: 'brouillon' });
+    await cloturerLendemain();
+    const utilisateur = userEvent.setup();
+    afficher(ANTERIEUR);
+
+    const [bouton] = await screen.findAllByRole('button', { name: /Valider l’opération/ }, { timeout: 5000 });
+    await utilisateur.click(bouton!);
+    const dialogue = await screen.findByRole('dialog', { name: /antérieure à une clôture/i });
+    expect(texte(dialogue)).toContain('21/11/2026');
+    await utilisateur.click(within(dialogue).getByRole('button', { name: 'Annuler' }));
+    expect((await db.operations.get(brouillon.id))?.statut).toBe('brouillon');
+
+    await utilisateur.click((await screen.findAllByRole('button', { name: /Valider l’opération/ }))[0]!);
+    await utilisateur.click(within(await screen.findByRole('dialog', { name: /antérieure à une clôture/i })).getByRole('button', { name: 'Enregistrer quand même' }));
+    await waitFor(async () => expect((await db.operations.get(brouillon.id))?.statut).toBe('validee'));
+  });
+
+  it('annuler ou supprimer une opération validée antérieure avertit des journées clôturées suivantes', async () => {
+    await creerOperation({ dateHeure: `${ANTERIEUR}T09:00:00.000Z`, operateur: 'MG', type: 'ENVOI', montantCentimes: 10_000 });
+    await cloturerLendemain();
+    const utilisateur = userEvent.setup();
+    afficher(ANTERIEUR);
+
+    await utilisateur.click((await screen.findAllByRole('button', { name: /Annuler l’opération : Envoi MoneyGram/ }))[0]!);
+    const annulation = await screen.findByRole('dialog', { name: 'Annuler cette opération ?' });
+    expect(await within(annulation).findByRole('note')).toHaveTextContent(/journée clôturée suivante : 21\/11\/2026/);
+    await utilisateur.click(within(annulation).getByRole('button', { name: 'Garder l’opération' }));
+
+    await utilisateur.click((await screen.findAllByRole('button', { name: /Supprimer l’opération : Envoi MoneyGram/ }))[0]!);
+    const suppression = await screen.findByRole('dialog', { name: 'Supprimer cette opération ?' });
+    expect(await within(suppression).findByRole('note')).toHaveTextContent(/21\/11\/2026/);
+  });
+
+  it('annuler ou supprimer un dépôt antérieur avertit des journées clôturées suivantes', async () => {
+    await creerDepot({ dateHeure: `${ANTERIEUR}T15:00:00.000Z`, montantCentimes: 2_000, repartition: [{ operateur: 'WU', montantCentimes: 2_000 }] });
+    await cloturerLendemain();
+    const utilisateur = userEvent.setup();
+    afficher(ANTERIEUR);
+
+    await utilisateur.click((await screen.findAllByRole('button', { name: /Annuler le dépôt de/ }))[0]!);
+    const annulation = await screen.findByRole('dialog', { name: 'Annuler ce dépôt ?' });
+    expect(await within(annulation).findByRole('note')).toHaveTextContent(/21\/11\/2026/);
+    await utilisateur.click(within(annulation).getByRole('button', { name: 'Garder le dépôt' }));
+
+    await utilisateur.click((await screen.findAllByRole('button', { name: /Supprimer le dépôt de/ }))[0]!);
+    const suppression = await screen.findByRole('dialog', { name: 'Supprimer ce dépôt ?' });
+    expect(await within(suppression).findByRole('note')).toHaveTextContent(/21\/11\/2026/);
+  });
+
+  it('un brouillon annulé ne change aucune balance : pas d’avertissement', async () => {
+    await creerOperation({ dateHeure: `${ANTERIEUR}T09:00:00.000Z`, operateur: 'MG', type: 'ENVOI', montantCentimes: 10_000, statut: 'brouillon' });
+    await cloturerLendemain();
+    const utilisateur = userEvent.setup();
+    afficher(ANTERIEUR);
+    await utilisateur.click((await screen.findAllByRole('button', { name: /Annuler l’opération : Envoi MoneyGram/ }))[0]!);
+    const annulation = await screen.findByRole('dialog', { name: 'Annuler cette opération ?' });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(within(annulation).queryByRole('note')).toBeNull();
   });
 });

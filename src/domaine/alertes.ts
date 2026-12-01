@@ -180,6 +180,11 @@ const MAX_ALERTES_CLOTURE_MODIFIEE = 3;
 /**
  * D-19 : journées clôturées dont le recalcul actuel diffère des montants figés à la clôture
  * (écriture antérieure, paramètre de calcul modifié…). Niveau « attention », lien vers la journée.
+ *
+ * Revue K (défaut n° 5) : seul un MONTANT différent compte (un paramètre modifié sans effet
+ * chiffré ne produit pas d'alerte). Sont comparées, par opérateur, l'ouverture et la clôture
+ * calculée (index en O(log n) par journée) : les totaux du jour d'une journée clôturée ne peuvent
+ * changer qu'avec un paramètre, ce qui change aussi la clôture calculée.
  */
 function alertesCloturesModifiees(ctx: ContexteAlertes): Alerte[] {
   const figees = ctx.journees.filter((j) => j.statut === 'cloturee' && j.figee !== undefined);
@@ -189,13 +194,18 @@ function alertesCloturesModifiees(ctx: ContexteAlertes): Alerte[] {
   for (const journee of figees) {
     const figee = journee.figee!;
     const calculees = index.finDeJour(journee.jour).parOperateurCentimes;
+    const ouvertures = index.ouverture(journee.jour).parOperateurCentimes;
     const details: string[] = [];
     let totalCentimes = 0;
     for (const op of OPERATEURS) {
       const ecart = calculees[op] - figee.parOperateur[op].clotureCalculeeCentimes;
-      if (ecart === 0) continue;
-      totalCentimes += ecart;
-      details.push(`${LIBELLES_OPERATEUR[op]} ${formaterMontant(ecart, 'EUR', { signe: 'toujours' })}`);
+      const ecartOuverture = ouvertures[op] - figee.parOperateur[op].ouvertureCentimes;
+      if (ecart !== 0) {
+        totalCentimes += ecart;
+        details.push(`${LIBELLES_OPERATEUR[op]} ${formaterMontant(ecart, 'EUR', { signe: 'toujours' })}`);
+      } else if (ecartOuverture !== 0) {
+        details.push(`${LIBELLES_OPERATEUR[op]} : ouverture ${formaterMontant(ecartOuverture, 'EUR', { signe: 'toujours' })}, clôture inchangée`);
+      }
     }
     if (details.length > 0) touchees.push({ jour: journee.jour, details, totalCentimes });
   }

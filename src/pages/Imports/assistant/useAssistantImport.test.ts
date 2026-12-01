@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { viderBase } from '@/donnees/db';
+import { db, viderBase } from '@/donnees/db';
 import { PROFILS_PREDEFINIS } from '@/import-csv/profils/registre';
 import { formatDateAPreciser, useAssistantImport } from './useAssistantImport';
 
@@ -100,5 +100,18 @@ describe('assistant d’import — dates ambiguës (revue #18)', () => {
     await act(() => reconnu.result.current.actions.deposerFichier(fichier(`${entete}\n03/04/2026;10:00;WU;Envoi;10,00;;;EUR;;;;\n`), PROFILS_PREDEFINIS));
     expect(reconnu.result.current.etat).toMatchObject({ profilReconnu: true, profil: { id: 'predefini-generique-fr' } });
     expect(formatDateAPreciser(reconnu.result.current.etat)).toBeNull();
+  });
+});
+
+describe('assistant d’import — double déclenchement (revue K, défaut n° 2)', () => {
+  it('deux « Importer » successifs, avant la fin du premier, ne créent qu’un seul lot', async () => {
+    const { result } = await preparer();
+    await act(async () => {
+      const premier = result.current.actions.importer();
+      const second = result.current.actions.importer();
+      await Promise.all([premier, second]);
+    });
+    expect(await db.importLots.count()).toBe(1);
+    expect(result.current.etat.etape).toBe('resultat');
   });
 });

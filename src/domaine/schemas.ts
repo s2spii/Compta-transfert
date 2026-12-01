@@ -233,16 +233,36 @@ export function estTypeMimeAutorise(typeMime: string): boolean {
   return (TYPES_MIME_PIECE_JOINTE as readonly string[]).includes(typeMime);
 }
 
+/**
+ * Revue K (D-16) : type d'un justificatif hors liste blanche hérité d'une version antérieure
+ * (GIF, BMP, AVIF, TIFF… joints avant D-19) et retrouvé dans une sauvegarde. À la restauration,
+ * il est RETYPÉ ainsi : conservé, téléchargeable, mais jamais affiché ni ouvert. Jamais accepté à
+ * la saisie (`schemaNouvellePieceJointe`).
+ */
+export const TYPE_MIME_TELECHARGEMENT_SEUL = 'application/octet-stream';
+
+/** Types acceptés EN BASE : la liste blanche, plus le type « téléchargement seul ». */
+export function estTypeMimeStockable(typeMime: string): boolean {
+  return estTypeMimeAutorise(typeMime) || typeMime === TYPE_MIME_TELECHARGEMENT_SEUL;
+}
+
+/** Pièce jointe telle qu'enregistrée (base, restauration). */
 export const schemaPieceJointe = z.object({
   id: schemaIdentifiant,
   nom: z.string().min(1).max(255),
-  typeMime: z.string().refine(estTypeMimeAutorise, { error: MESSAGE_TYPE_PIECE_JOINTE }),
+  typeMime: z.string().refine(estTypeMimeStockable, { error: MESSAGE_TYPE_PIECE_JOINTE }),
   tailleOctets: z
     .int()
     .nonnegative()
     .max(TAILLE_MAX_PIECE_JOINTE_OCTETS, { error: 'La pièce jointe dépasse 10 Mo' }),
   contenu: z.instanceof(Blob),
   creeLe: schemaDateHeure,
+});
+
+/** Nouveau justificatif (saisie) : liste blanche stricte, jamais « téléchargement seul ». */
+export const schemaNouvellePieceJointe = schemaPieceJointe.refine((p) => estTypeMimeAutorise(p.typeMime), {
+  error: MESSAGE_TYPE_PIECE_JOINTE,
+  path: ['typeMime'],
 });
 
 // ─── Journée ────────────────────────────────────────────────────────────────
@@ -269,7 +289,7 @@ export const schemaClotureFigee = z.object({
 });
 
 export const schemaEvenementJournee = z.object({
-  action: z.enum(['cloture', 'reouverture', 'saisie_constatee']),
+  action: z.enum(['cloture', 'reouverture', 'saisie_constatee', 'refigeage']),
   le: schemaDateHeure,
   par: z.string().max(LONGUEUR_MAX.court),
   justification: texteOptionnel(LONGUEUR_MAX.motif),

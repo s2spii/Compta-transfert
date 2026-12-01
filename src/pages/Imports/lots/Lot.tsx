@@ -20,6 +20,7 @@ import type { ApercuValidationLot, OperationEnAttente } from '@/donnees/importLo
 import { LONGUEUR_MIN_MOTIF, validerOperation } from '@/donnees/operations';
 import { annulerImport, apercuValidationImport, validerImport } from '@/import-csv/importeur';
 import { exporterRapportLot, LIBELLES_STATUT_RAPPORT, resumeRapport } from '@/import-csv/rapport';
+import { useActionUnique } from '@/ui/actionUnique';
 import { Badge, BadgeStatut, type TonBadge } from '@/ui/Badge';
 import { Bouton, LienBouton } from '@/ui/Bouton';
 import { CaseACocher } from '@/ui/Champ';
@@ -35,21 +36,29 @@ const TONS_RAPPORT: Record<StatutLigneImport, TonBadge> = { importee: 'succes', 
 
 // ─── Actions ────────────────────────────────────────────────────────────────
 
+/**
+ * D-19 (revue K, défaut n° 3) : annuler un lot VALIDÉ retire des opérations qui comptaient ;
+ * l'avertissement nomme les journées clôturées dont l'ouverture changera.
+ */
+function AvertissementAnnulationLot({ lot }: { lot: ImportLot }) {
+  const page = useOperations(lot.statut === 'valide' ? { importId: lot.id, statuts: ['validee'] } : { importId: '' }, { limite: Number.MAX_SAFE_INTEGER });
+  if (lot.statut !== 'valide' || !page || page.elements.length === 0) return null;
+  return <AvertissementJoursClotures jours={page.elements.map((o) => o.jour)} />;
+}
+
 export function ActionsLot({ lot, compact = false }: { lot: ImportLot; compact?: boolean }) {
   const toast = useToast();
   const [dialogue, setDialogue] = useState<'valider' | 'annuler' | null>(null);
-  const [export_, setExport] = useState(false);
-  const exporter = async () => {
-    setExport(true);
-    try {
-      await exporterRapportLot(lot);
-      toast.succes('Rapport exporté');
-    } catch (e) {
-      toast.erreur(messageErreur(e));
-    } finally {
-      setExport(false);
-    }
-  };
+  const exportRapport = useActionUnique();
+  const exporter = () =>
+    exportRapport.executer(async () => {
+      try {
+        await exporterRapportLot(lot);
+        toast.succes('Rapport exporté');
+      } catch (e) {
+        toast.erreur(messageErreur(e));
+      }
+    });
   return (
     <div className="flex flex-wrap gap-2">
       {lot.statut === 'brouillon' ? (
@@ -65,7 +74,7 @@ export function ActionsLot({ lot, compact = false }: { lot: ImportLot; compact?:
       <LienBouton to={`${chemins.operations}?import=${encodeURIComponent(lot.id)}${lot.statut === 'annule' ? '&corbeille=seulement' : ''}`} variante="discret">
         Voir les opérations
       </LienBouton>
-      <Bouton variante="discret" icone={<IconeTelecharger />} chargement={export_} onClick={() => void exporter()}>
+      <Bouton variante="discret" icone={<IconeTelecharger />} chargement={exportRapport.enCours} onClick={() => void exporter()}>
         Exporter le rapport (CSV)
       </Bouton>
 
@@ -74,7 +83,12 @@ export function ActionsLot({ lot, compact = false }: { lot: ImportLot; compact?:
         ouvert={dialogue === 'annuler'}
         onFermer={() => setDialogue(null)}
         titre="Annuler tout cet import ?"
-        message={`Toutes les opérations importées depuis « ${lot.nomFichier} » iront à la corbeille${lot.statut === 'valide' ? ' et ne compteront plus dans les balances' : ''}. Cette annulation est tracée dans le journal.`}
+        message={
+          <>
+            <p>{`Toutes les opérations importées depuis « ${lot.nomFichier} » iront à la corbeille${lot.statut === 'valide' ? ' et ne compteront plus dans les balances' : ''}. Cette annulation est tracée dans le journal.`}</p>
+            {dialogue === 'annuler' ? <AvertissementAnnulationLot lot={lot} /> : null}
+          </>
+        }
         libelleConfirmer="Annuler l’import"
         libelleAnnuler="Garder l’import"
         justification={{ libelle: 'Motif de l’annulation', minimum: LONGUEUR_MIN_MOTIF, aide: 'Par exemple : mauvais fichier, mauvais profil.' }}
@@ -202,21 +216,20 @@ function ListeEnAttente({ enAttente }: { enAttente: readonly OperationEnAttente[
 export function BrouillonsRestants({ lot }: { lot: ImportLot }) {
   const toast = useToast();
   const page = useOperations(lot.statut === 'valide' ? { importId: lot.id, statuts: ['brouillon'] } : { importId: '' }, { limite: 200, tri: 'date_asc' });
-  const [enCours, setEnCours] = useState<string | null>(null);
+  // Revue K (défaut n° 2) : une validation à la fois (verrou synchrone, double clic).
+  const validation = useActionUnique();
   const confirmationAnterieure = useConfirmationEcritureAnterieure();
   if (lot.statut !== 'valide' || !page || page.total === 0) return null;
-  const valider = async (op: Operation) => {
-    setEnCours(op.id);
-    try {
-      if (!(await confirmationAnterieure.confirmer([op.jour]))) return;
-      await validerOperation(op.id, { versionAttendue: op.version });
-      toast.succes(`Opération validée : ${decrireOperationLot(op)}`);
-    } catch (e) {
-      toast.erreur(messageErreur(e));
-    } finally {
-      setEnCours(null);
-    }
-  };
+  const valider = (op: Operation) =>
+    validation.executer(async () => {
+      try {
+        if (!(await confirmationAnterieure.confirmer([op.jour]))) return;
+        await validerOperation(op.id, { versionAttendue: op.version });
+        toast.succes(`Opération validée : ${decrireOperationLot(op)}`);
+      } catch (e) {
+        toast.erreur(messageErreur(e));
+      }
+    }, op.id);
   return (
     <div className="flex flex-col gap-2 rounded-carte border border-attention bg-attention-fond px-4 py-3" role="status">
       <p className="font-semibold">
@@ -239,7 +252,8 @@ export function BrouillonsRestants({ lot }: { lot: ImportLot }) {
             <Bouton
               variante="discret"
               className="min-h-11 px-2"
-              chargement={enCours === op.id}
+              chargement={validation.cle === op.id}
+              disabled={validation.enCours}
               onClick={() => void valider(op)}
               aria-label={`Valider l’opération de la ligne ${op.ligneImport ?? '?'}`}
             >

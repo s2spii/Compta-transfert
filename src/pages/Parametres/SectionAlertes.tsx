@@ -7,6 +7,7 @@ import { ErreurValidation, messageErreur } from '@/donnees/erreurs';
 import { mettreAJourParametres } from '@/donnees/parametres';
 import { ChampTexte } from '@/ui/Champ';
 import { ChampMontant } from '@/ui/ChampMontant';
+import { useActionUnique } from '@/ui/actionUnique';
 import { useToast } from '@/ui/Toasts';
 import { PiedFormulaire, Section, useFormulaireSection, type SignalerModification } from './commun';
 
@@ -38,43 +39,44 @@ export function SectionAlertes({ parametres, signaler }: { parametres: Parametre
   const formulaire = useFormulaireSection('alertes', parametres, extraire, signaler);
   const { valeur, setValeur } = formulaire;
   const [erreurs, setErreurs] = useState<Record<string, string>>({});
-  const [chargement, setChargement] = useState(false);
+  // Revue K (défaut n° 2) : une seule exécution à la fois (verrou synchrone, double clic).
+  const action = useActionUnique();
+  const chargement = action.enCours;
   const devise = parametres.deviseParDefaut;
   const symbole = devise === 'EUR' ? '€' : devise;
 
-  const enregistrer = async (e: FormEvent) => {
+  const enregistrer = (e: FormEvent) => {
     e.preventDefault();
-    const nouvelles: Record<string, string> = {};
-    const montants = ['seuilMontantInhabituelCentimes', 'seuilSoldeNegatifCentimes', 'toleranceEcartCentimes'] as const;
-    for (const cle of montants) if (valeur[cle] === null) nouvelles[cle] = 'Montant obligatoire.';
-    const fenetre = entier(valeur.fenetreDoublonMinutes, 0, 1440, 'Fenêtre');
-    const rappel = entier(valeur.rappelSauvegardeJours, 1, 365, 'Rappel');
-    if (typeof fenetre === 'string') nouvelles.fenetreDoublonMinutes = fenetre;
-    if (typeof rappel === 'string') nouvelles.rappelSauvegardeJours = rappel;
-    setErreurs(nouvelles);
-    if (Object.keys(nouvelles).length > 0 || typeof fenetre === 'string' || typeof rappel === 'string') {
-      toast.erreur('Certaines valeurs sont à corriger.');
-      return;
-    }
-    setChargement(true);
-    try {
-      await mettreAJourParametres(
-        {
-          seuilMontantInhabituelCentimes: valeur.seuilMontantInhabituelCentimes ?? 0,
-          seuilSoldeNegatifCentimes: valeur.seuilSoldeNegatifCentimes ?? 0,
-          toleranceEcartCentimes: valeur.toleranceEcartCentimes ?? 0,
-          fenetreDoublonMinutes: fenetre,
-          rappelSauvegardeJours: rappel,
-        },
-        { resume: 'Modification des seuils d’alerte' },
-      );
-      toast.succes('Seuils d’alerte enregistrés');
-    } catch (erreur) {
-      if (erreur instanceof ErreurValidation) setErreurs(erreur.parChamp());
-      toast.erreur(messageErreur(erreur));
-    } finally {
-      setChargement(false);
-    }
+    void action.executer(async () => {
+      const nouvelles: Record<string, string> = {};
+      const montants = ['seuilMontantInhabituelCentimes', 'seuilSoldeNegatifCentimes', 'toleranceEcartCentimes'] as const;
+      for (const cle of montants) if (valeur[cle] === null) nouvelles[cle] = 'Montant obligatoire.';
+      const fenetre = entier(valeur.fenetreDoublonMinutes, 0, 1440, 'Fenêtre');
+      const rappel = entier(valeur.rappelSauvegardeJours, 1, 365, 'Rappel');
+      if (typeof fenetre === 'string') nouvelles.fenetreDoublonMinutes = fenetre;
+      if (typeof rappel === 'string') nouvelles.rappelSauvegardeJours = rappel;
+      setErreurs(nouvelles);
+      if (Object.keys(nouvelles).length > 0 || typeof fenetre === 'string' || typeof rappel === 'string') {
+        toast.erreur('Certaines valeurs sont à corriger.');
+        return;
+      }
+      try {
+        await mettreAJourParametres(
+          {
+            seuilMontantInhabituelCentimes: valeur.seuilMontantInhabituelCentimes ?? 0,
+            seuilSoldeNegatifCentimes: valeur.seuilSoldeNegatifCentimes ?? 0,
+            toleranceEcartCentimes: valeur.toleranceEcartCentimes ?? 0,
+            fenetreDoublonMinutes: fenetre,
+            rappelSauvegardeJours: rappel,
+          },
+          { resume: 'Modification des seuils d’alerte' },
+        );
+        toast.succes('Seuils d’alerte enregistrés');
+      } catch (erreur) {
+        if (erreur instanceof ErreurValidation) setErreurs(erreur.parChamp());
+        toast.erreur(messageErreur(erreur));
+      }
+    });
   };
 
   return (

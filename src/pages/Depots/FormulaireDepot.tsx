@@ -15,6 +15,7 @@ import type { Depot, Operateur } from '@/domaine/types';
 import { creerDepot, modifierDepot, type ModificationsDepot } from '@/donnees/depots';
 import { ErreurJourneeCloturee, ErreurValidation, messageErreur } from '@/donnees/erreurs';
 import { useJournee, useParametres, usePieceJointe } from '@/donnees/hooks';
+import { useActionUnique } from '@/ui/actionUnique';
 import { Bouton } from '@/ui/Bouton';
 import { Carte } from '@/ui/Carte';
 import { ChampTexte, ZoneTexte } from '@/ui/Champ';
@@ -99,7 +100,8 @@ export function FormulaireDepot({ depot, jour, onTermine, onAnnuler }: Propriete
   const [retirerExistant, setRetirerExistant] = useState(false);
   const [erreurs, setErreurs] = useState<Record<string, string>>({});
   const [erreurGlobale, setErreurGlobale] = useState<string | undefined>();
-  const [enCours, setEnCours] = useState(false);
+  // Revue K (défaut n° 2) : verrou synchrone posé avant la confirmation D-19 (lecture asynchrone).
+  const action = useActionUnique();
   const [termine, setTermine] = useState(false);
   const [tentative, setTentative] = useState(false);
 
@@ -119,8 +121,13 @@ export function FormulaireDepot({ depot, jour, onTermine, onAnnuler }: Propriete
   const reste = resteARepartir(v.montantCentimes, v.parts);
   const erreurRepart = v.mode === 'multiple' ? erreurRepartition(v.montantCentimes, v.parts, devise) : undefined;
 
-  async function enregistrer(e: React.FormEvent) {
+  function enregistrer(e: React.FormEvent) {
     e.preventDefault();
+    void action.executer(enregistrerUneFois);
+  }
+
+  async function enregistrerUneFois() {
+    if (termine) return;
     setTentative(true);
     setErreurGlobale(undefined);
     const locales: Record<string, string> = {};
@@ -143,7 +150,6 @@ export function FormulaireDepot({ depot, jour, onTermine, onAnnuler }: Propriete
           (depot.jour !== nouveauJour || depot.montantCentimes !== v.montantCentimes || JSON.stringify(depot.repartition) !== JSON.stringify(repartition))));
     if (impacteBalance && !(await confirmationAnterieure.confirmer(depot ? [depot.jour, nouveauJour] : [nouveauJour]))) return;
 
-    setEnCours(true);
     try {
       if (depot) {
         // Un champ facultatif vidé est effacé explicitement (`null`), y compris le compte.
@@ -179,13 +185,11 @@ export function FormulaireDepot({ depot, jour, onTermine, onAnnuler }: Propriete
     } catch (err) {
       if (err instanceof ErreurValidation) setErreurs(err.parChamp());
       setErreurGlobale(err instanceof ErreurJourneeCloturee ? err.message : messageErreur(err));
-    } finally {
-      setEnCours(false);
     }
   }
 
   return (
-    <form onSubmit={(e) => void enregistrer(e)} noValidate className="flex flex-col gap-5">
+    <form onSubmit={enregistrer} noValidate className="flex flex-col gap-5">
       <DialogueQuitter modifie={brouillon.modifie && !termine} />
       {confirmationAnterieure.dialogue}
 
@@ -349,7 +353,7 @@ export function FormulaireDepot({ depot, jour, onTermine, onAnnuler }: Propriete
       ) : null}
 
       <div className="flex flex-wrap items-center gap-3">
-        <Bouton type="submit" variante="principal" taille="grand" chargement={enCours} disabled={clotureee || (v.mode === 'multiple' && v.montantCentimes !== null && erreurRepart !== undefined)}>
+        <Bouton type="submit" variante="principal" taille="grand" chargement={action.enCours} disabled={termine || clotureee || (v.mode === 'multiple' && v.montantCentimes !== null && erreurRepart !== undefined)}>
           {modification ? 'Enregistrer les modifications' : 'Enregistrer le dépôt'}
         </Bouton>
         <Bouton

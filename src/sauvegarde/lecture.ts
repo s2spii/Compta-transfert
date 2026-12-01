@@ -20,8 +20,10 @@ import {
   schemaJournee,
   schemaOperation,
   schemaOutboxSynchro,
+  estTypeMimeStockable,
   schemaPieceJointe,
   schemaProfilImport,
+  TYPE_MIME_TELECHARGEMENT_SEUL,
 } from '@/domaine/schemas';
 import type { Depot, Operation, Parametres, PieceJointe } from '@/domaine/types';
 import { depuisBase64 } from '@/securite/base64';
@@ -36,6 +38,7 @@ import {
   VERSION_FORMAT_SAUVEGARDE,
   type DonneesTables,
   type MetaSauvegarde,
+  type PieceRetypee,
   type SauvegardeValidee,
   type TableSauvegardee,
 } from './format';
@@ -171,14 +174,31 @@ function lever(problemes: ProblemeValidation[]): never {
   throw new ErreurValidation(affiches);
 }
 
+/** Longueur maximale du type d'origine conservé dans la trace d'un retypage. */
+const LONGUEUR_MAX_TYPE_ORIGINE = 100;
+
+/**
+ * Revue K (D-16) : un justificatif d'un type hors liste blanche (GIF, BMP, AVIF, TIFF… joint
+ * avant D-19, ou tout autre type) n'empêche plus la restauration : il est RETYPÉ
+ * `application/octet-stream` (téléchargement seul, jamais affiché ni ouvert) ; le type d'origine
+ * est noté dans `retypage`. Renvoie l'enregistrement à valider.
+ */
+function retyperHorsListe(brut: unknown, retypage: { origine: string }): unknown {
+  if (!estObjet(brut) || typeof brut.typeMime !== 'string' || estTypeMimeStockable(brut.typeMime)) return brut;
+  retypage.origine = brut.typeMime.slice(0, LONGUEUR_MAX_TYPE_ORIGINE);
+  return { ...brut, typeMime: TYPE_MIME_TELECHARGEMENT_SEUL };
+}
+
 async function reconstituerPiece(
   brut: unknown,
   numero: number,
   lireFichier: LecteurFichier | undefined,
   problemes: ProblemeValidation[],
+  retypees: PieceRetypee[],
 ): Promise<PieceJointe | null> {
   const prefixe = `Pièce jointe n° ${numero}`;
-  const serialisee = schemaPieceSerialisee.safeParse(brut);
+  const retypage = { origine: '' };
+  const serialisee = schemaPieceSerialisee.safeParse(retyperHorsListe(brut, retypage));
   if (!serialisee.success) {
     problemes.push({ chemin: '', message: `${prefixe} : ${messagesErreurZod(serialisee.error)[0] ?? 'invalide'}` });
     return null;
@@ -211,6 +231,7 @@ async function reconstituerPiece(
     problemes.push({ chemin: '', message: `${prefixe} : ${messagesErreurZod(piece.error)[0] ?? 'invalide'}` });
     return null;
   }
+  if (retypage.origine !== '') retypees.push({ id: piece.data.id, nom: piece.data.nom, typeMimeOrigine: retypage.origine });
   return piece.data;
 }
 
@@ -225,6 +246,7 @@ export async function validerSauvegarde(brut: unknown, lireFichier?: LecteurFich
 
   const problemes: ProblemeValidation[] = [];
   const tables = {} as DonneesTables;
+  const piecesRetypees: PieceRetypee[] = [];
 
   for (const t of TABLES_SAUVEGARDEES) {
     const liste = tablesBrutes[t] ?? [];
@@ -243,7 +265,7 @@ export async function validerSauvegarde(brut: unknown, lireFichier?: LecteurFich
     if (t === 'piecesJointes') {
       const pieces: PieceJointe[] = [];
       for (const [i, element] of (liste as unknown[]).entries()) {
-        const piece = await reconstituerPiece(element, i + 1, lireFichier, problemes);
+        const piece = await reconstituerPiece(element, i + 1, lireFichier, problemes, piecesRetypees);
         if (piece) pieces.push(piece);
       }
       tables.piecesJointes = pieces;
@@ -284,7 +306,7 @@ export async function validerSauvegarde(brut: unknown, lireFichier?: LecteurFich
   }
   if (problemes.length > 0) lever(problemes);
 
-  return { meta, tables };
+  return { meta, tables, piecesRetypees };
 }
 
 async function lireZip(octets: Uint8Array<ArrayBuffer>): Promise<SauvegardeValidee> {

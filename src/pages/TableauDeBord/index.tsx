@@ -20,6 +20,7 @@ import { IconeAlerte, IconeDepot, IconeImport, IconeInfo, IconeJournee, IconeOpe
 import { MontantAffiche } from '@/ui/MontantAffiche';
 import { EnTetePage } from '@/ui/Navigation';
 import { useJourCourant } from '@/ui/hooks';
+import { useActionUnique } from '@/ui/actionUnique';
 import { useToast } from '@/ui/Toasts';
 
 const FILTRE_BROUILLONS = { statuts: ['brouillon'] } as const;
@@ -59,22 +60,23 @@ export default function PageTableauDeBord() {
 
 function PremierLancement() {
   const toast = useToast();
-  const [chargement, setChargement] = useState(false);
+  // Revue K (défaut n° 2) : un seul chargement (verrou synchrone, double clic).
+  const action = useActionUnique();
+  const chargement = action.enCours;
   // D-19 : la démonstration n'est proposée que sur une base totalement vide (ni dépôt, ni journée, ni import).
   const etatDemo = useEtatDemo();
 
-  async function charger() {
-    setChargement(true);
-    try {
-      // Chargé à la demande : le jeu de démonstration n'alourdit pas le démarrage.
-      const { chargerDonneesDemo } = await import('@/donnees/demo');
-      const r = await chargerDonneesDemo();
-      toast.succes(`Données de démonstration chargées : ${pluriel(r.operations, 'opération')}`);
-    } catch (e) {
-      toast.erreur(messageErreur(e));
-    } finally {
-      setChargement(false);
-    }
+  function charger() {
+    return action.executer(async () => {
+      try {
+        // Chargé à la demande : le jeu de démonstration n'alourdit pas le démarrage.
+        const { chargerDonneesDemo } = await import('@/donnees/demo');
+        const r = await chargerDonneesDemo();
+        toast.succes(`Données de démonstration chargées : ${pluriel(r.operations, 'opération')}`);
+      } catch (e) {
+        toast.erreur(messageErreur(e));
+      }
+    });
   }
 
   return (

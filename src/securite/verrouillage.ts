@@ -3,15 +3,19 @@
  * déverrouillage, avec compteur d'échecs et temporisation progressive PERSISTÉS dans
  * `Parametres.verrouillage` (ils survivent au rechargement de la page).
  *
- * Revue #16 : la vérification (PBKDF2, asynchrone) se fait hors transaction ; l'enregistrement
- * de son résultat RELIT le compteur dans la transaction d'écriture (deux essais simultanés —
- * deux onglets — comptent pour deux) et ne réécrit jamais le champ `pin` (un code changé
- * entre-temps n'est jamais remplacé par le hachage lu avant la vérification).
+ * Revue K (défaut n° 6) : chaque essai est RÉSERVÉ avant la vérification (PBKDF2, asynchrone,
+ * hors transaction) : une transaction vérifie la temporisation ET compte l'essai comme un échec
+ * (compteur relu et incrémenté, temporisation posée dès le seuil atteint). Des essais lancés en
+ * même temps (plusieurs onglets) se succèdent donc dans cette transaction : au-delà du seuil, ils
+ * sont temporisés sans être vérifiés ; un essai interrompu (onglet fermé pendant la vérification)
+ * reste compté. Un succès remet le compteur à zéro dans une transaction qui relit les paramètres
+ * et ne réécrit jamais le champ `pin` (revue #16) ; si le code a été changé pendant la
+ * vérification, l'ancien code ne déverrouille pas.
  *
  * Toute écriture passe par `mettreAJourParametres` (action d'audit `verrouillage`) ; le journal
  * ne contient jamais le PIN ni son hachage (`parametresPourAudit` le masque).
  */
-import type { Parametres, ParametresVerrouillage } from '@/domaine/types';
+import type { Parametres, ParametresVerrouillage, PinVerrouillage } from '@/domaine/types';
 import { journaliser } from '@/donnees/audit';
 import { ErreurMetier, ErreurValidation } from '@/donnees/erreurs';
 import { lireParametres, mettreAJourParametres } from '@/donnees/parametres';
@@ -59,6 +63,60 @@ async function enregistrerVerrouillage(
   });
 }
 
+/** Abandon de la transaction de réservation (rien n'est écrit) : temporisation en cours ou aucun PIN. */
+class EssaiNonReserve extends Error {
+  readonly resultat: ResultatDeverrouillage;
+
+  constructor(resultat: ResultatDeverrouillage) {
+    super('Essai non réservé');
+    this.name = 'EssaiNonReserve';
+    this.resultat = resultat;
+  }
+}
+
+interface EssaiReserve {
+  /** Hachage contre lequel l'essai est vérifié (lu dans la transaction de réservation). */
+  pin: PinVerrouillage;
+  /** Nombre d'échecs comptés, cet essai compris. */
+  tentatives: number;
+  bloqueJusquA: string | null;
+}
+
+function memePin(a: PinVerrouillage | null, b: PinVerrouillage): boolean {
+  return a !== null && a.hachage === b.hachage && a.sel === b.sel && a.iterations === b.iterations;
+}
+
+/**
+ * Réserve un essai (revue K, défaut n° 6) : dans UNE transaction, refuse l'essai si une
+ * temporisation est en cours, sinon le compte comme un échec et pose la temporisation si le seuil
+ * est atteint. Renvoie le résultat final si l'essai n'a pas lieu (temporisé, aucun PIN).
+ */
+async function reserverEssai(maintenant: Date, contexte: string): Promise<EssaiReserve | ResultatDeverrouillage> {
+  // Rempli par la fonction de modification, exécutée DANS la transaction d'écriture.
+  const reservation: { essai: EssaiReserve | null } = { essai: null };
+  try {
+    await enregistrerVerrouillage(
+      (actuel) => {
+        if (!actuel.pin) throw new EssaiNonReserve({ ok: true });
+        if (etatTemporisation(actuel, maintenant).bloque && actuel.bloqueJusquA) {
+          throw new EssaiNonReserve({ ok: false, motif: 'temporise', bloqueJusquA: actuel.bloqueJusquA });
+        }
+        const tentatives = actuel.tentativesEchouees + 1;
+        const duree = dureeTemporisationMs(tentatives);
+        const bloqueJusquA = duree > 0 ? new Date(maintenant.getTime() + duree).toISOString() : null;
+        reservation.essai = { pin: actuel.pin, tentatives, bloqueJusquA };
+        return { ...actuel, tentativesEchouees: tentatives, bloqueJusquA };
+      },
+      (etat) => `${contexte} : code soumis, essai n° ${etat.tentativesEchouees} (compté comme un échec jusqu’à sa vérification)`,
+    );
+  } catch (e) {
+    if (e instanceof EssaiNonReserve) return e.resultat;
+    throw e;
+  }
+  if (!reservation.essai) throw new Error('Réservation de l’essai introuvable après écriture.');
+  return reservation.essai;
+}
+
 /**
  * Vérifie un PIN en appliquant la temporisation et en comptant les échecs (cœur commun au
  * déverrouillage et aux changements de code : pas de contournement possible par les Paramètres).
@@ -66,36 +124,55 @@ async function enregistrerVerrouillage(
 async function verifierAvecLimitation(pin: string, maintenant: Date, contexte: string): Promise<ResultatDeverrouillage> {
   const { verrouillage } = await lireParametres();
   if (!verrouillage.pin) return { ok: true };
-
-  const temporisation = etatTemporisation(verrouillage, maintenant);
-  if (temporisation.bloque && verrouillage.bloqueJusquA) {
+  // Refus immédiat, sans écriture, si une temporisation est déjà en cours.
+  if (etatTemporisation(verrouillage, maintenant).bloque && verrouillage.bloqueJusquA) {
     return { ok: false, motif: 'temporise', bloqueJusquA: verrouillage.bloqueJusquA };
   }
 
-  if (await verifierPin(pin, verrouillage.pin)) {
-    if (verrouillage.tentativesEchouees > 0 || verrouillage.bloqueJusquA !== null) {
-      await enregistrerVerrouillage((actuel) => ({ ...actuel, tentativesEchouees: 0, bloqueJusquA: null }), `${contexte} réussi`);
-    } else {
-      await journaliser({ action: 'verrouillage', entite: 'systeme', resume: `${contexte} réussi` });
+  const essai = await reserverEssai(maintenant, contexte);
+  if ('ok' in essai) return essai;
+
+  if (await verifierPin(pin, essai.pin)) {
+    try {
+      await enregistrerVerrouillage(
+        (actuel) => {
+          // Code changé (ou retiré) pendant la vérification : l'ancien code ne déverrouille plus.
+          if (actuel.pin !== null && !memePin(actuel.pin, essai.pin)) {
+            throw new EssaiNonReserve({
+              ok: false,
+              motif: 'incorrect',
+              essaisRestants: Math.max(0, ESSAIS_AVANT_TEMPORISATION - actuel.tentativesEchouees),
+              bloqueJusquA: actuel.bloqueJusquA,
+            });
+          }
+          // Seuls le compteur et la temporisation changent : `pin` est celui relu ici.
+          return { ...actuel, tentativesEchouees: 0, bloqueJusquA: null };
+        },
+        `${contexte} réussi`,
+      );
+    } catch (e) {
+      if (e instanceof EssaiNonReserve) {
+        await journaliser({ action: 'verrouillage', entite: 'systeme', resume: `${contexte} refusé : le code a été changé pendant la vérification` });
+        return e.resultat;
+      }
+      throw e;
     }
     return { ok: true };
   }
 
-  // Compteur relu et incrémenté dans la transaction d'écriture (pas de mise à jour perdue).
-  const dureeDe = (tentatives: number) => dureeTemporisationMs(tentatives);
-  const apres = await enregistrerVerrouillage(
-    (actuel) => {
-      const tentatives = actuel.tentativesEchouees + 1;
-      const duree = dureeDe(tentatives);
-      return { ...actuel, tentativesEchouees: tentatives, bloqueJusquA: duree > 0 ? new Date(maintenant.getTime() + duree).toISOString() : null };
-    },
-    (etat) => {
-      const duree = dureeDe(etat.tentativesEchouees);
-      return `${contexte} refusé : code incorrect (échec n° ${etat.tentativesEchouees})${duree > 0 ? `, nouvel essai possible dans ${formaterDuree(duree)}` : ''}`;
-    },
-  );
-  const { tentativesEchouees, bloqueJusquA } = apres.verrouillage;
-  return { ok: false, motif: 'incorrect', essaisRestants: Math.max(0, ESSAIS_AVANT_TEMPORISATION - tentativesEchouees), bloqueJusquA };
+  // L'échec est déjà compté (réservation) : il reste à le tracer.
+  const duree = dureeTemporisationMs(essai.tentatives);
+  await journaliser({
+    action: 'verrouillage',
+    entite: 'systeme',
+    resume: `${contexte} refusé : code incorrect (échec n° ${essai.tentatives})${duree > 0 ? `, nouvel essai possible dans ${formaterDuree(duree)}` : ''}`,
+  });
+  return {
+    ok: false,
+    motif: 'incorrect',
+    essaisRestants: Math.max(0, ESSAIS_AVANT_TEMPORISATION - essai.tentatives),
+    bloqueJusquA: essai.bloqueJusquA,
+  };
 }
 
 /** Message utilisateur d'un échec de vérification. */

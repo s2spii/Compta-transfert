@@ -5,6 +5,7 @@
 import { clsx } from 'clsx';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { messageErreur } from '@/donnees/erreurs';
+import { useActionUnique } from './actionUnique';
 import { Bouton } from './Bouton';
 import { ZoneTexte } from './Champ';
 import { IconeFermer } from './icones';
@@ -167,7 +168,8 @@ export interface ProprietesConfirmerDialogue {
 
 /**
  * Confirmation avant toute action destructive (D-13 / PLAN). Gère le chargement et les erreurs ;
- * se ferme d'elle-même en cas de succès.
+ * se ferme d'elle-même en cas de succès. Un double clic sur « Confirmer » n'exécute l'action
+ * qu'une fois (verrou synchrone, revue K).
  */
 export function ConfirmerDialogue({
   ouvert,
@@ -182,8 +184,9 @@ export function ConfirmerDialogue({
 }: ProprietesConfirmerDialogue) {
   const [texte, setTexte] = useState('');
   const [erreur, setErreur] = useState<string | null>(null);
-  const [chargement, setChargement] = useState(false);
   const [etaitOuvert, setEtaitOuvert] = useState(ouvert);
+  const action = useActionUnique();
+  const chargement = action.enCours;
 
   // Réinitialise le formulaire à chaque ouverture.
   if (ouvert !== etaitOuvert) {
@@ -191,27 +194,24 @@ export function ConfirmerDialogue({
     if (ouvert) {
       setTexte('');
       setErreur(null);
-      setChargement(false);
     }
   }
 
-  const confirmer = async () => {
-    const valeur = texte.trim();
-    if (justification && valeur.length < justification.minimum) {
-      setErreur(`Saisissez au moins ${justification.minimum} caractères.`);
-      return;
-    }
-    setChargement(true);
-    setErreur(null);
-    try {
-      await onConfirmer(valeur);
-      onFermer();
-    } catch (e) {
-      setErreur(messageErreur(e));
-    } finally {
-      setChargement(false);
-    }
-  };
+  const confirmer = () =>
+    action.executer(async () => {
+      const valeur = texte.trim();
+      if (justification && valeur.length < justification.minimum) {
+        setErreur(`Saisissez au moins ${justification.minimum} caractères.`);
+        return;
+      }
+      setErreur(null);
+      try {
+        await onConfirmer(valeur);
+        onFermer();
+      } catch (e) {
+        setErreur(messageErreur(e));
+      }
+    });
 
   return (
     <Dialogue

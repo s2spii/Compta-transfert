@@ -11,6 +11,7 @@ import type { ConfigurationImport } from '@/import-csv/types';
 import { Bouton } from '@/ui/Bouton';
 import { ChampTexte, ZoneTexte } from '@/ui/Champ';
 import { Dialogue } from '@/ui/Dialogue';
+import { useActionUnique } from '@/ui/actionUnique';
 import { useToast } from '@/ui/Toasts';
 
 export interface ProprietesEnregistrerProfil {
@@ -41,28 +42,28 @@ function FormulaireProfil({ onFermer, configuration, profilActuel, onEnregistre 
   const [nom, setNom] = useState(modifiable ? profilActuel.nom : '');
   const [description, setDescription] = useState(modifiable ? (profilActuel.description ?? '') : '');
   const [erreur, setErreur] = useState<string | undefined>();
-  const [chargement, setChargement] = useState(false);
+  // Revue K (défaut n° 2) : un seul enregistrement à la fois (verrou synchrone, double clic).
+  const action = useActionUnique();
+  const chargement = action.enCours;
 
-  const enregistrer = async () => {
-    if (nom.trim() === '') {
-      setErreur('Donnez un nom au profil (par exemple « RIA — relevé mensuel »).');
-      return;
-    }
-    setChargement(true);
-    setErreur(undefined);
-    try {
-      const donnees = { ...configuration, nom: nom.trim(), description: description.trim() || undefined, version: 1, predefini: false };
-      const profil =
-        mode === 'mise-a-jour' && modifiable ? await modifierProfil(profilActuel.id, donnees) : await creerProfil(donnees);
-      toast.succes(mode === 'mise-a-jour' && modifiable ? `Profil « ${profil.nom} » mis à jour` : `Profil « ${profil.nom} » enregistré`);
-      onEnregistre(profil);
-      onFermer();
-    } catch (e) {
-      setErreur(e instanceof ErreurValidation ? (e.parChamp().nom ?? e.message) : messageErreur(e));
-    } finally {
-      setChargement(false);
-    }
-  };
+  const enregistrer = () =>
+    action.executer(async () => {
+      if (nom.trim() === '') {
+        setErreur('Donnez un nom au profil (par exemple « RIA — relevé mensuel »).');
+        return;
+      }
+      setErreur(undefined);
+      try {
+        const donnees = { ...configuration, nom: nom.trim(), description: description.trim() || undefined, version: 1, predefini: false };
+        const profil =
+          mode === 'mise-a-jour' && modifiable ? await modifierProfil(profilActuel.id, donnees) : await creerProfil(donnees);
+        toast.succes(mode === 'mise-a-jour' && modifiable ? `Profil « ${profil.nom} » mis à jour` : `Profil « ${profil.nom} » enregistré`);
+        onEnregistre(profil);
+        onFermer();
+      } catch (e) {
+        setErreur(e instanceof ErreurValidation ? (e.parChamp().nom ?? e.message) : messageErreur(e));
+      }
+    });
 
   return (
     <form

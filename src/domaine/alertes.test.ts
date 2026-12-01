@@ -247,6 +247,28 @@ describe('journées clôturées modifiées depuis leur clôture (revue #8)', () 
     expect(parType(alertes, 'ecart_rapprochement')[0]!.message.replace(/[\u202f\u00a0]/g, ' ')).toMatch(/Western Union -20,00 €/);
   });
 
+  it('un paramètre de calcul modifié sans effet chiffré ne produit pas d’alerte (revue K, défaut n° 5)', () => {
+    const autres = { ...p, fraisDansBalance: { ...p.fraisDansBalance, MG: 'frais' as const } };
+    const alertes = detecterAlertes(contexte({ parametres: autres, operations: ops, journees: [journeeCloturee()] }));
+    expect(parType(alertes, 'cloture_modifiee')).toEqual([]);
+  });
+
+  it('une ouverture modifiée produit l’alerte, même si la clôture calculée est inchangée (défaut n° 5)', () => {
+    const avecFrais = [fabriquerOperation({ operateur: 'WU', dateHeure: '2026-11-28T10:00:00.000Z', montantCentimes: 10_000, fraisCentimes: 500 })];
+    const journee = fabriquerJournee({
+      jour: '2026-11-28',
+      statut: 'cloturee',
+      balancesConstatees: {},
+      figee: figerCloture('2026-11-28', avecFrais, [], p, '2026-11-28T20:00:00.000Z'),
+    });
+    // −5 € la veille (réception), +5 € de frais WU désormais intégrés le jour même.
+    const reception = fabriquerOperation({ operateur: 'WU', type: 'RECEPTION', dateHeure: '2026-11-27T10:00:00.000Z', montantCentimes: 500 });
+    const autres = { ...p, fraisDansBalance: { ...p.fraisDansBalance, WU: 'frais' as const } };
+    const [alerte] = parType(detecterAlertes(contexte({ parametres: autres, operations: [...avecFrais, reception], journees: [journee] })), 'cloture_modifiee');
+    expect(alerte).toMatchObject({ niveau: 'attention', lien: '/journee/2026-11-28' });
+    expect(alerte!.message.replace(/[\u202f\u00a0]/g, ' ')).toMatch(/ouverture/);
+  });
+
   it('regroupe en une seule alerte au-delà de 3 journées touchées', () => {
     const jours = ['2026-11-24', '2026-11-25', '2026-11-26', '2026-11-27'];
     const journees = jours.map((jour) =>

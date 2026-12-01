@@ -19,6 +19,7 @@ import { Bouton } from '@/ui/Bouton';
 import { Carte } from '@/ui/Carte';
 import { ChampMontant } from '@/ui/ChampMontant';
 import { MontantAffiche } from '@/ui/MontantAffiche';
+import { useActionUnique } from '@/ui/actionUnique';
 import { useToast } from '@/ui/Toasts';
 import { evaluerEcart } from './ecart';
 import { IndicateurEcart } from './IndicateurEcart';
@@ -82,7 +83,9 @@ export function RecapOperateurs({ recap, toleranceCentimes, modifiable }: PropsR
   const toast = useToast();
   const [saisies, setSaisies] = useState<Saisies>({});
   const [invalides, setInvalides] = useState<ReadonlySet<Operateur>>(new Set());
-  const [enCours, setEnCours] = useState(false);
+  // Revue K (défaut n° 2) : un seul enregistrement à la fois (verrou synchrone).
+  const action = useActionUnique();
+  const enCours = action.enCours;
   const modifie = OPERATEURS.some((op) => saisies[op] !== undefined);
   const operateursInvalides = OPERATEURS_ORDONNES.filter((op) => invalides.has(op));
 
@@ -103,18 +106,17 @@ export function RecapOperateurs({ recap, toleranceCentimes, modifiable }: PropsR
     toleranceCentimes,
   );
 
-  async function enregistrer() {
-    if (operateursInvalides.length > 0) return;
-    setEnCours(true);
-    try {
-      await saisirConstatee(recap.jour, saisies);
-      setSaisies({});
-      toast.succes('Balances constatées enregistrées');
-    } catch (e) {
-      toast.erreur(messageErreur(e));
-    } finally {
-      setEnCours(false);
-    }
+  function enregistrer() {
+    return action.executer(async () => {
+      if (operateursInvalides.length > 0) return;
+      try {
+        await saisirConstatee(recap.jour, saisies);
+        setSaisies({});
+        toast.succes('Balances constatées enregistrées');
+      } catch (e) {
+        toast.erreur(messageErreur(e));
+      }
+    });
   }
 
   return (

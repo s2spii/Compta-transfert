@@ -13,6 +13,7 @@ import { nomFichierExport, telechargerBlob } from '@/export/telechargement';
 import { versBase64 } from '@/securite/base64';
 import { chiffrer } from '@/securite/chiffrement';
 import {
+  compterPiecesTelechargementSeul,
   compterTables,
   DOSSIER_PIECES_ZIP,
   FICHIER_DONNEES_ZIP,
@@ -116,6 +117,11 @@ export interface FichierSauvegardeGenere {
   blob: Blob;
   nomFichier: string;
   meta: MetaSauvegarde;
+  /**
+   * Justificatifs d'un format non pris en charge (joints avant D-19, ou déjà retypés) : ils seront
+   * restaurés en téléchargement seulement (revue K, D-16). À signaler à l'utilisateur.
+   */
+  piecesTelechargementSeul: number;
 }
 
 async function genererZip(document: DocumentSauvegarde, fichiers: Map<string, Blob>): Promise<Uint8Array<ArrayBuffer>> {
@@ -139,6 +145,7 @@ export async function genererFichierSauvegarde(options: OptionsFichierSauvegarde
   const maintenant = options.maintenant ?? new Date();
   const donnees = await lireDonneesBase();
   const { document, fichiers } = await construireDocument(donnees, options.format === 'zip' ? 'fichiers' : 'integrees', maintenant);
+  const piecesTelechargementSeul = compterPiecesTelechargementSeul(donnees.piecesJointes);
   const octets =
     options.format === 'zip' ? await genererZip(document, fichiers) : new TextEncoder().encode(JSON.stringify(document));
 
@@ -148,13 +155,28 @@ export async function genererFichierSauvegarde(options: OptionsFichierSauvegarde
       blob: new Blob([JSON.stringify(enveloppe)], { type: 'application/json' }),
       nomFichier: nomFichierSauvegarde(options.format, true, maintenant),
       meta: document.meta,
+      piecesTelechargementSeul,
     };
   }
   return {
     blob: new Blob([octets], { type: options.format === 'zip' ? 'application/zip' : 'application/json' }),
     nomFichier: nomFichierSauvegarde(options.format, false, maintenant),
     meta: document.meta,
+    piecesTelechargementSeul,
   };
+}
+
+/**
+ * « 2 justificatifs d’un format non pris en charge seront disponibles en téléchargement
+ * seulement » (export, aperçu de restauration), ou `null` s'il n'y en a aucun.
+ */
+export function messagePiecesTelechargementSeul(nombre: number, moment: 'export' | 'restauration'): string | null {
+  if (nombre <= 0) return null;
+  const sujet = nombre === 1 ? '1 justificatif d’un format non pris en charge' : `${nombre} justificatifs d’un format non pris en charge`;
+  const verbe = nombre === 1 ? 'sera disponible' : 'seront disponibles';
+  return moment === 'export'
+    ? `${sujet} (joint${nombre === 1 ? '' : 's'} avant la mise à jour) : après restauration de cette sauvegarde, il${nombre === 1 ? '' : 's'} ${verbe} en téléchargement seulement.`
+    : `${sujet} ${verbe} en téléchargement seulement (jamais affiché${nombre === 1 ? '' : 's'} ni ouvert${nombre === 1 ? '' : 's'} dans l’application).`;
 }
 
 /** Résumé lisible des compteurs : « 352 opérations, 41 dépôts, 3 pièces jointes ». */

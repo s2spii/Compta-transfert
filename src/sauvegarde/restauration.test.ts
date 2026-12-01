@@ -229,7 +229,9 @@ describe('restauration : champs dérivés et montants (#10)', () => {
 // ─── #17 : types de pièces jointes ──────────────────────────────────────────
 
 describe('restauration : types de pièces jointes (#17)', () => {
-  it('refuse une pièce jointe SVG dans une sauvegarde', async () => {
+  // Revue K (D-16) : une pièce hors liste blanche ne fait plus refuser toute la sauvegarde ; elle est
+  // retypée « téléchargement seul » : un SVG n'est donc jamais restauré comme image (ni exécuté).
+  it('une pièce jointe SVG d’une sauvegarde est restaurée en téléchargement seul, jamais comme image', async () => {
     await uneOperation();
     const document = await documentExporte();
     const contenu = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>';
@@ -244,7 +246,22 @@ describe('restauration : types de pièces jointes (#17)', () => {
       },
     ];
     (document.meta.compteurs as Record<string, number>).piecesJointes = 1;
-    await expect(lireFichierSauvegarde(fichierJson(document))).rejects.toThrow(/Pièce jointe n° 1.*JPEG, PNG, WebP, HEIC.*PDF/);
+    const sauvegarde = claire(await lireFichierSauvegarde(fichierJson(document)));
+    expect(sauvegarde.tables.piecesJointes[0]).toMatchObject({ id: 'pj-1', typeMime: 'application/octet-stream' });
+    expect(sauvegarde.tables.piecesJointes[0]!.contenu.type).toBe('application/octet-stream');
+    expect(sauvegarde.piecesRetypees).toEqual([{ id: 'pj-1', nom: 'bordereau.svg', typeMimeOrigine: 'image/svg+xml' }]);
+    await restaurerSauvegarde(sauvegarde, { instantaneAvant: false });
+    expect((await db.piecesJointes.get('pj-1'))?.typeMime).toBe('application/octet-stream');
+  });
+
+  it('refuse toujours une pièce jointe dont le type n’est pas une chaîne (fichier altéré)', async () => {
+    await uneOperation();
+    const document = await documentExporte();
+    document.tables.piecesJointes = [
+      { id: 'pj-1', nom: 'x.png', typeMime: 42, tailleOctets: 1, creeLe: '2026-11-30T16:00:00.000Z', contenuBase64: 'AA==' },
+    ];
+    (document.meta.compteurs as Record<string, number>).piecesJointes = 1;
+    await expect(lireFichierSauvegarde(fichierJson(document))).rejects.toThrow(/Pièce jointe n° 1/);
   });
 });
 

@@ -73,7 +73,8 @@ export function construireLignesJournee(recap: RecapJournee, operations: readonl
       // D-19 : montants figés à la clôture, et écart avec le recalcul actuel s'il y en a un.
       ...(recap.figee && recap.ecartDepuisCloture
         ? [
-            recap.ecartDepuisCloture.globalCentimes !== 0 || recap.ecartDepuisCloture.parametresModifies
+            // Revue K (défaut n° 5) : seul un montant différent est un écart.
+            recap.ecartDepuisCloture.montantsModifies
               ? `Montants figés à la clôture ; écart depuis la clôture ${formaterMontant(recap.ecartDepuisCloture.globalCentimes, 'EUR', { signe: 'toujours' })}`
               : 'Montants figés à la clôture',
           ]

@@ -14,6 +14,7 @@
  */
 import type { NomTable } from '@/donnees/db';
 import { TABLES } from '@/donnees/db';
+import { estTypeMimeAutorise } from '@/domaine/schemas';
 import type { AuditEntree, Depot, ImportLot, Journee, Operation, OutboxSynchro, Parametres, PieceJointe, ProfilImport } from '@/domaine/types';
 
 export const FORMAT_SAUVEGARDE = 'compta-transfert-sauvegarde';
@@ -88,10 +89,22 @@ export interface DocumentSauvegarde {
   tables: Omit<DonneesTables, 'piecesJointes'> & { piecesJointes: PieceJointeSerialisee[] };
 }
 
+/**
+ * Justificatif d'un type hors liste blanche (joint avant D-19) retypé à la lecture d'une
+ * sauvegarde en `application/octet-stream` : téléchargement seul (revue K, D-16).
+ */
+export interface PieceRetypee {
+  id: string;
+  nom: string;
+  typeMimeOrigine: string;
+}
+
 /** Sauvegarde lue, validée et prête à être restaurée (Blobs reconstitués). */
 export interface SauvegardeValidee {
   meta: MetaSauvegarde;
   tables: DonneesTables;
+  /** Justificatifs retypés à la lecture (type d'origine hors liste blanche). */
+  piecesRetypees?: PieceRetypee[] | undefined;
   /**
    * SHA-256 (hexadécimal) du fichier lu (du fichier chiffré tel quel s'il l'était, du contenu de
    * l'instantané pour une copie locale). Tracé dans l'audit de la restauration (revue #9).
@@ -109,4 +122,12 @@ export function compterTables(tables: { [T in TableSauvegardee]: readonly unknow
   const compteurs = {} as CompteursSauvegarde;
   for (const t of TABLES_SAUVEGARDEES) compteurs[t] = tables[t].length;
   return compteurs;
+}
+
+/**
+ * Justificatifs qui ne seront disponibles qu'en téléchargement (type hors liste blanche, ou déjà
+ * retypé `application/octet-stream`) : signalés à l'export et dans l'aperçu de restauration.
+ */
+export function compterPiecesTelechargementSeul(pieces: readonly { typeMime: string }[]): number {
+  return pieces.filter((p) => !estTypeMimeAutorise(p.typeMime)).length;
 }

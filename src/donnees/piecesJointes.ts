@@ -2,7 +2,7 @@
  * Pièces jointes (justificatifs de dépôt) : photos (JPEG, PNG, WebP, HEIC/HEIF) ou PDF, 10 Mo
  * maximum, stockées en Blob. Tout autre type (SVG, HTML…) est refusé (revue #17).
  */
-import { schemaPieceJointe, TAILLE_MAX_PIECE_JOINTE_OCTETS, TYPES_MIME_PIECE_JOINTE } from '@/domaine/schemas';
+import { schemaNouvellePieceJointe, TAILLE_MAX_PIECE_JOINTE_OCTETS, TYPES_MIME_PIECE_JOINTE } from '@/domaine/schemas';
 import type { PieceJointe } from '@/domaine/types';
 import { ecrireOutbox, genererId, validerOuLever } from './commun';
 import { db } from './db';
@@ -24,7 +24,7 @@ function nomDuFichier(fichier: Blob, nom?: string): string {
  * n'est ni une image ni un PDF, ou dépasse 10 Mo.
  */
 export function preparerPieceJointe(fichier: Blob, nom?: string, maintenant: string = new Date().toISOString()): PieceJointe {
-  return validerOuLever(schemaPieceJointe, {
+  return validerOuLever(schemaNouvellePieceJointe, {
     id: genererId(),
     nom: nomDuFichier(fichier, nom),
     typeMime: fichier.type,

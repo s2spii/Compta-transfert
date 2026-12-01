@@ -14,6 +14,7 @@ import { Bouton } from '@/ui/Bouton';
 import { ConfirmerDialogue } from '@/ui/Dialogue';
 import { Squelette } from '@/ui/Etats';
 import { IconeTelecharger } from '@/ui/icones';
+import { useActionUnique } from '@/ui/actionUnique';
 import { useToast } from '@/ui/Toasts';
 import { Section } from './commun';
 import { DialogueExport } from './DialogueExport';
@@ -56,20 +57,20 @@ function ListeInstantanes() {
   const toast = useToast();
   const instantanes = useLiveQuery(listerInstantanes, []);
   const [aRestaurer, setARestaurer] = useState<ResumeInstantane | null>(null);
-  const [creation, setCreation] = useState(false);
+  // Revue K (défaut n° 2) : une seule exécution à la fois (verrou synchrone, double clic).
+  const action = useActionUnique();
+  const creation = action.enCours;
 
-  const creer = async () => {
-    setCreation(true);
-    try {
-      const cree = await creerInstantane('manuel');
-      if (cree) toast.succes('Instantané créé');
-      else toast.info('Rien à copier pour l’instant : aucune opération ni aucun dépôt.');
-    } catch (erreur) {
-      toast.erreur(messageErreur(erreur));
-    } finally {
-      setCreation(false);
-    }
-  };
+  const creer = () =>
+    action.executer(async () => {
+      try {
+        const cree = await creerInstantane('manuel');
+        if (cree) toast.succes('Instantané créé');
+        else toast.info('Rien à copier pour l’instant : aucune opération ni aucun dépôt.');
+      } catch (erreur) {
+        toast.erreur(messageErreur(erreur));
+      }
+    });
 
   return (
     <div className="flex flex-col gap-3">

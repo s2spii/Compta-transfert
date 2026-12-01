@@ -12,13 +12,14 @@
  * entrée « Chargement des données de démonstration ».
  */
 import { indexBalancesParJour } from '@/domaine/calculs/balances';
-import { figerCloture } from '@/domaine/calculs/journee';
+import { figerCloture, retirerDeClotureFigee } from '@/domaine/calculs/journee';
 import { aujourdhui, dateHeureLocaleVersIso, decalerJour, formaterJour, jourVersDate, type Jour } from '@/domaine/dates';
+import { formaterMontant } from '@/domaine/montants';
 import { pluriel } from '@/domaine/texte';
 import { parametresParDefaut } from '@/domaine/parametres';
-import type { SaisieOperation } from '@/domaine/schemas';
-import { OPERATEURS, type Depot, type Journee, type Operateur, type Operation } from '@/domaine/types';
-import { contexteEcriture, ecrireAudit, ecrireOutbox, genererId, TABLES_TRACE, type EntreeAuditSaisie } from './commun';
+import { schemaJournee, type SaisieOperation } from '@/domaine/schemas';
+import { OPERATEURS, type ClotureFigee, type Depot, type Journee, type Operateur, type Operation } from '@/domaine/types';
+import { contexteEcriture, ecrireAudit, ecrireOutbox, genererId, TABLES_TRACE, validerOuLever, type EntreeAuditSaisie } from './commun';
 import { db } from './db';
 import { ErreurDonneesExistantes } from './erreurs';
 import { decrireDepot } from './depots';
@@ -302,41 +303,127 @@ export interface ResultatRetraitDemo extends CompteDemo {
    * opérations ou des dépôts réels : les supprimer ferait perdre leur statut et leurs constatées.
    */
   journeesConservees: Jour[];
+  /**
+   * Revue K (défaut n° 4) : journées clôturées conservées dont les montants figés incluaient la
+   * démonstration, refigées sans elle (ancien figeage gardé dans leur historique).
+   */
+  journeesRefigees: Jour[];
+}
+
+/** Motif tracé dans l'historique et l'audit des journées refigées au retrait de la démonstration. */
+export const JUSTIFICATION_REFIGEAGE_DEMO = 'Retrait des données de démonstration';
+
+interface PlanRetraitDemo {
+  operations: Operation[];
+  depots: Depot[];
+  journees: Journee[];
+  aSupprimer: Journee[];
+  aConserver: Journee[];
+  /** Journées clôturées qui restent, avec leurs nouveaux montants figés (sans la démonstration). */
+  aRefiger: { journee: Journee; figee: ClotureFigee }[];
+}
+
+/**
+ * Ce que ferait le retrait (lecture seule ; à appeler dans une transaction pour l'appliquer) :
+ * enregistrements marqués `demo`, journées supprimées ou conservées, journées clôturées à refiger.
+ */
+async function planifierRetraitDemo(maintenant: string): Promise<PlanRetraitDemo> {
+  const [operations, depots, toutesJournees] = await Promise.all([
+    db.operations.filter((o) => o.demo === true).toArray(),
+    db.depots.filter((d) => d.demo === true).toArray(),
+    db.journees.toArray(),
+  ]);
+  const journees = toutesJournees.filter((j) => j.demo === true);
+  // Jours portant encore des données réelles (opération ou dépôt non marqué).
+  const joursDemo = journees.map((j) => j.jour);
+  const [opsJours, depotsJours] = await Promise.all([
+    db.operations.where('jour').anyOf(joursDemo).toArray(),
+    db.depots.where('jour').anyOf(joursDemo).toArray(),
+  ]);
+  const joursReels = new Set([...opsJours, ...depotsJours].filter((e) => e.demo !== true).map((e) => e.jour));
+  const aSupprimer = journees.filter((j) => !joursReels.has(j.jour));
+  const aConserver = journees.filter((j) => joursReels.has(j.jour));
+  const supprimees = new Set(aSupprimer.map((j) => j.jour));
+  // Revue K (défaut n° 4) : une journée clôturée qui reste (réelle, ou de démonstration conservée)
+  // a figé des montants calculés AVEC la démonstration : elle est refigée sans elle.
+  const aRefiger: PlanRetraitDemo['aRefiger'] = [];
+  for (const journee of toutesJournees) {
+    if (journee.statut !== 'cloturee' || !journee.figee || supprimees.has(journee.jour)) continue;
+    const figee = retirerDeClotureFigee(journee.jour, journee.figee, operations, depots, maintenant);
+    if (figee) aRefiger.push({ journee, figee });
+  }
+  aRefiger.sort((a, b) => (a.journee.jour < b.journee.jour ? -1 : 1));
+  return { operations, depots, journees, aSupprimer, aConserver, aRefiger };
+}
+
+export interface ApercuRetraitDemo {
+  /** Journées clôturées dont les montants figés incluent la démonstration : refigées au retrait. */
+  journeesARefiger: Jour[];
+}
+
+/** Aperçu du retrait (aucune écriture) : à présenter dans la confirmation. */
+export async function apercuRetraitDemo(): Promise<ApercuRetraitDemo> {
+  return db.transaction('r', [db.operations, db.depots, db.journees], async () => {
+    const plan = await planifierRetraitDemo(new Date().toISOString());
+    return { journeesARefiger: plan.aRefiger.map((r) => r.journee.jour) };
+  });
 }
 
 /**
  * Supprime définitivement les opérations, dépôts (et leurs justificatifs) et journées marqués
  * `demo`, y compris les journées clôturées, en une transaction. Les données réelles ne sont
  * jamais touchées ; le journal d'audit est conservé (append-only) et reçoit une entrée « purge ».
+ *
+ * Revue K (défaut n° 4) : dans la MÊME transaction, les journées clôturées qui restent et dont
+ * les montants figés incluaient la démonstration sont refigées sans elle (part de la démonstration
+ * soustraite, avec les paramètres de leur clôture) ; l'ancien figeage est conservé dans un
+ * événement « refigeage » de leur historique, avec une entrée d'audit par journée.
  */
 export async function retirerDonneesDemo(): Promise<ResultatRetraitDemo> {
   return db.transaction('rw', [db.operations, db.depots, db.journees, db.piecesJointes, ...TABLES_TRACE()], async () => {
     const ctx = await contexteEcriture();
-    const [operations, depots, journees] = await Promise.all([
-      db.operations.filter((o) => o.demo === true).toArray(),
-      db.depots.filter((d) => d.demo === true).toArray(),
-      db.journees.filter((j) => j.demo === true).toArray(),
-    ]);
-    // Jours portant encore des données réelles (opération ou dépôt non marqué).
-    const joursDemo = journees.map((j) => j.jour);
-    const [opsJours, depotsJours] = await Promise.all([
-      db.operations.where('jour').anyOf(joursDemo).toArray(),
-      db.depots.where('jour').anyOf(joursDemo).toArray(),
-    ]);
-    const joursReels = new Set([...opsJours, ...depotsJours].filter((e) => e.demo !== true).map((e) => e.jour));
-    const aSupprimer = journees.filter((j) => !joursReels.has(j.jour));
-    const aConserver = journees.filter((j) => joursReels.has(j.jour));
+    const { operations, depots, journees, aSupprimer, aConserver, aRefiger } = await planifierRetraitDemo(ctx.maintenant);
 
     await db.operations.bulkDelete(operations.map((o) => o.id));
     const pieces = depots.map((d) => d.pieceJointeId).filter((id): id is string => id !== undefined);
     await db.depots.bulkDelete(depots.map((d) => d.id));
     if (pieces.length > 0) await db.piecesJointes.bulkDelete(pieces);
     await db.journees.bulkDelete(aSupprimer.map((j) => j.jour));
-    for (const j of aConserver) {
-      const sansMarque: Journee = { ...j, modifieLe: ctx.maintenant, version: j.version + 1 };
-      delete sansMarque.demo;
-      await db.journees.put(sansMarque);
-      await ecrireOutbox(ctx, 'journee', j.jour, 'upsert', sansMarque.version);
+
+    // Journées réécrites : marque de démonstration retirée et/ou montants refigés.
+    const nouvellesFigees = new Map(aRefiger.map((r) => [r.journee.jour, r.figee]));
+    const aReecrire = new Map<Jour, Journee>();
+    for (const j of aConserver) aReecrire.set(j.jour, j);
+    for (const { journee } of aRefiger) aReecrire.set(journee.jour, journee);
+    for (const jour of [...aReecrire.keys()].sort()) {
+      const avant = aReecrire.get(jour)!;
+      const apres: Journee = { ...avant, modifieLe: ctx.maintenant, version: avant.version + 1 };
+      delete apres.demo;
+      const figee = nouvellesFigees.get(jour);
+      if (figee && avant.figee) {
+        apres.figee = figee;
+        apres.historique = [
+          ...avant.historique,
+          { action: 'refigeage', le: ctx.maintenant, par: ctx.poste, justification: JUSTIFICATION_REFIGEAGE_DEMO, figeeAnterieure: avant.figee },
+        ];
+      }
+      const valide = validerOuLever(schemaJournee, apres);
+      await db.journees.put(valide);
+      if (figee && avant.figee) {
+        const g = (f: ClotureFigee) => f.global;
+        await ecrireAudit(ctx, {
+          action: 'refigeage',
+          entite: 'journee',
+          entiteId: jour,
+          resume:
+            `Montants figés de la journée clôturée du ${formaterJour(jour)} recalculés sans les données de démonstration (${JUSTIFICATION_REFIGEAGE_DEMO}) : ` +
+            `ouverture ${formaterMontant(g(avant.figee).ouvertureCentimes)} → ${formaterMontant(g(figee).ouvertureCentimes)}, ` +
+            `clôture calculée ${formaterMontant(g(avant.figee).clotureCalculeeCentimes)} → ${formaterMontant(g(figee).clotureCalculeeCentimes)}`,
+          avant,
+          apres: valide,
+        });
+      }
+      await ecrireOutbox(ctx, 'journee', jour, 'upsert', valide.version);
     }
     for (const o of operations) await ecrireOutbox(ctx, 'operation', o.id, 'delete', o.version + 1);
     for (const d of depots) await ecrireOutbox(ctx, 'depot', d.id, 'delete', d.version + 1);
@@ -344,15 +431,18 @@ export async function retirerDonneesDemo(): Promise<ResultatRetraitDemo> {
     for (const j of aSupprimer) await ecrireOutbox(ctx, 'journee', j.jour, 'delete', j.version + 1);
 
     const conservees = aConserver.map((j) => j.jour).sort();
+    const refigees = aRefiger.map((r) => r.journee.jour);
     await ecrireAudit(ctx, {
       action: 'purge',
       entite: 'systeme',
       resume:
         `Retrait des données de démonstration : ${pluriel(operations.length, 'opération')}, ${pluriel(depots.length, 'dépôt')}, ` +
         `${pluriel(aSupprimer.length, 'journée')} supprimés définitivement` +
-        (conservees.length > 0 ? ` ; ${pluriel(conservees.length, 'journée conservée', 'journées conservées')} car elle${conservees.length > 1 ? 's contiennent' : ' contient'} des données réelles (${conservees.map((j) => formaterJour(j)).join(', ')})` : ''),
+        (conservees.length > 0 ? ` ; ${pluriel(conservees.length, 'journée conservée', 'journées conservées')} car elle${conservees.length > 1 ? 's contiennent' : ' contient'} des données réelles (${conservees.map((j) => formaterJour(j)).join(', ')})` : '') +
+        (refigees.length > 0 ? ` ; ${pluriel(refigees.length, 'journée clôturée refigée', 'journées clôturées refigées')} sans la démonstration (${refigees.map((j) => formaterJour(j)).join(', ')})` : ''),
       avant: { operations: operations.map((o) => o.id), depots: depots.map((d) => d.id), journees: journees.map((j) => j.jour) },
+      ...(refigees.length > 0 ? { apres: { journeesRefigees: refigees } } : {}),
     });
-    return { operations: operations.length, depots: depots.length, journees: aSupprimer.length, journeesConservees: conservees };
+    return { operations: operations.length, depots: depots.length, journees: aSupprimer.length, journeesConservees: conservees, journeesRefigees: refigees };
   });
 }

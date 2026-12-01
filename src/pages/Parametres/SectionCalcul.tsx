@@ -2,7 +2,7 @@
  * Paramètres › Règles de calcul (D-05) : effet des dépôts et part des frais dans la balance,
  * avec un exemple chiffré recalculé en direct par les fonctions du domaine.
  */
-import { useState, type FormEvent } from 'react';
+import { type FormEvent } from 'react';
 import { variationOperation, variationsDepot, type OperationCalcul } from '@/domaine/calculs/balances';
 import { LIBELLES_OPERATEUR, OPERATEURS_ORDONNES } from '@/domaine/operateurs';
 import type { ModeFrais, Operateur, Parametres } from '@/domaine/types';
@@ -11,6 +11,7 @@ import { mettreAJourParametres } from '@/donnees/parametres';
 import { BadgeOperateur } from '@/ui/Badge';
 import { Selecteur } from '@/ui/Champ';
 import { MontantAffiche } from '@/ui/MontantAffiche';
+import { useActionUnique } from '@/ui/actionUnique';
 import { useToast } from '@/ui/Toasts';
 import { ChoixRadio, PiedFormulaire, Section, useFormulaireSection, type SignalerModification } from './commun';
 
@@ -45,7 +46,9 @@ export function SectionCalcul({ parametres, signaler }: { parametres: Parametres
   const toast = useToast();
   const formulaire = useFormulaireSection('calcul', parametres, extraire, signaler);
   const { valeur, setValeur } = formulaire;
-  const [chargement, setChargement] = useState(false);
+  // Revue K (défaut n° 2) : une seule exécution à la fois (verrou synchrone, double clic).
+  const action = useActionUnique();
+  const chargement = action.enCours;
   const devise = parametres.deviseParDefaut;
   const regles = { ...valeur, deviseParDefaut: devise };
   const effetDepot =
@@ -63,17 +66,16 @@ export function SectionCalcul({ parametres, signaler }: { parametres: Parametres
       regles,
     )[0]?.variationCentimes ?? 0;
 
-  const enregistrer = async (e: FormEvent) => {
+  const enregistrer = (e: FormEvent) => {
     e.preventDefault();
-    setChargement(true);
-    try {
-      await mettreAJourParametres(valeur, { resume: 'Modification des règles de calcul des balances' });
-      toast.succes('Règles de calcul enregistrées : les balances sont recalculées');
-    } catch (erreur) {
-      toast.erreur(messageErreur(erreur));
-    } finally {
-      setChargement(false);
-    }
+    void action.executer(async () => {
+      try {
+        await mettreAJourParametres(valeur, { resume: 'Modification des règles de calcul des balances' });
+        toast.succes('Règles de calcul enregistrées : les balances sont recalculées');
+      } catch (erreur) {
+        toast.erreur(messageErreur(erreur));
+      }
+    });
   };
 
   return (

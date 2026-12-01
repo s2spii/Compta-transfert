@@ -6,6 +6,7 @@ import type { Parametres } from '@/domaine/types';
 import { ErreurValidation, messageErreur } from '@/donnees/erreurs';
 import { mettreAJourParametres } from '@/donnees/parametres';
 import { ChampTexte, Selecteur } from '@/ui/Champ';
+import { useActionUnique } from '@/ui/actionUnique';
 import { useToast } from '@/ui/Toasts';
 import { PiedFormulaire, Section, useFormulaireSection, type SignalerModification } from './commun';
 
@@ -27,24 +28,25 @@ export function SectionGeneral({ parametres, signaler }: { parametres: Parametre
   const formulaire = useFormulaireSection('general', parametres, extraire, signaler);
   const { valeur, setValeur } = formulaire;
   const [erreurs, setErreurs] = useState<Record<string, string>>({});
-  const [chargement, setChargement] = useState(false);
+  // Revue K (défaut n° 2) : une seule exécution à la fois (verrou synchrone, double clic).
+  const action = useActionUnique();
+  const chargement = action.enCours;
   const options = DEVISES.some((d) => d.valeur === valeur.deviseParDefaut)
     ? DEVISES
     : [...DEVISES, { valeur: valeur.deviseParDefaut, libelle: valeur.deviseParDefaut }];
 
-  const enregistrer = async (e: FormEvent) => {
+  const enregistrer = (e: FormEvent) => {
     e.preventDefault();
-    setErreurs({});
-    setChargement(true);
-    try {
-      await mettreAJourParametres({ nomPoste: valeur.nomPoste.trim(), deviseParDefaut: valeur.deviseParDefaut });
-      toast.succes('Paramètres enregistrés');
-    } catch (erreur) {
-      if (erreur instanceof ErreurValidation) setErreurs(erreur.parChamp());
-      toast.erreur(messageErreur(erreur));
-    } finally {
-      setChargement(false);
-    }
+    void action.executer(async () => {
+      setErreurs({});
+      try {
+        await mettreAJourParametres({ nomPoste: valeur.nomPoste.trim(), deviseParDefaut: valeur.deviseParDefaut });
+        toast.succes('Paramètres enregistrés');
+      } catch (erreur) {
+        if (erreur instanceof ErreurValidation) setErreurs(erreur.parChamp());
+        toast.erreur(messageErreur(erreur));
+      }
+    });
   };
 
   return (

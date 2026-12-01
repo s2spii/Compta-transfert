@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { db, viderBase } from '@/donnees/db';
 import { lireParametres } from '@/donnees/parametres';
 import { creerOperation } from '@/donnees/operations';
+import type { SauvegardeValidee } from '@/sauvegarde/format';
 import { FournisseurToasts } from '@/ui/Toasts';
 import PageParametres from './index';
 
@@ -150,11 +151,29 @@ describe('Paramètres › Sauvegarde et démonstration', () => {
     expect(await within(demo).findByText(/données de démonstration sont présentes/i)).toBeInTheDocument();
     await u.click(within(demo).getByRole('button', { name: 'Retirer les données de démonstration' }));
     const dialogue = await screen.findByRole('dialog', { name: /retirer les données de démonstration/i });
-    expect(within(dialogue).getByText(/vos opérations et dépôts réels ne sont pas touchés/i)).toBeInTheDocument();
+    expect(within(dialogue).getByText(/vos opérations et dépôts réels sont conservés/i)).toBeInTheDocument();
     await u.click(within(dialogue).getByRole('button', { name: 'Retirer définitivement' }));
     await waitFor(async () => expect(await db.operations.toArray()).toEqual([reelle]));
     expect(await db.journees.count()).toBe(0);
     expect(await within(demo).findByText(/indisponible/i)).toBeInTheDocument();
+  });
+
+  it('la confirmation du retrait nomme les journées réelles clôturées à refiger (revue K, défaut n° 4)', async () => {
+    const u = userEvent.setup();
+    const { chargerDonneesDemo } = await import('@/donnees/demo');
+    const { cloturerJournee } = await import('@/donnees/journees');
+    await chargerDonneesDemo({ maintenant: new Date('2026-11-24T19:00:00.000Z') });
+    await creerOperation({ dateHeure: '2026-11-25T10:00:00.000Z', operateur: 'WU', type: 'ENVOI', montantCentimes: 10_000 });
+    await cloturerJournee('2026-11-25');
+    monter();
+    const demo = await section('Données de démonstration');
+    await u.click(await within(demo).findByRole('button', { name: 'Retirer les données de démonstration' }));
+    const dialogue = await screen.findByRole('dialog', { name: /retirer les données de démonstration/i });
+    const note = await within(dialogue).findByRole('note');
+    expect(normaliser(note.textContent)).toMatch(/25\/11\/2026.*figée à nouveau, sans les données de démonstration/);
+    await u.click(within(dialogue).getByRole('button', { name: 'Retirer définitivement' }));
+    await waitFor(async () => expect((await db.journees.get('2026-11-25'))?.historique.at(-1)?.action).toBe('refigeage'));
+    expect((await db.journees.get('2026-11-25'))?.figee?.global.ouvertureCentimes).toBe(0);
   });
 
   it('n’offre pas la démo sur une base qui contient déjà un dépôt ou une journée (#14)', async () => {
@@ -203,6 +222,25 @@ describe('Paramètres › Sauvegarde et démonstration', () => {
     } finally {
       vi.restoreAllMocks();
     }
+  });
+
+  it('l’aperçu de restauration annonce les justificatifs disponibles en téléchargement seulement (revue K, D-16)', async () => {
+    const { DialogueRestauration } = await import('./DialogueRestauration');
+    const { FORMAT_SAUVEGARDE } = await import('@/sauvegarde/format');
+    const zero = { operations: 0, depots: 0, piecesJointes: 0, journees: 0, importLots: 0, profilsImport: 0, audit: 0, outbox: 0, parametres: 0 };
+    const piece = { id: 'pj-gif', nom: 'bordereau.gif', typeMime: 'application/octet-stream', tailleOctets: 3, contenu: new Blob(['GIF']), creeLe: '2026-11-30T16:30:00.000Z' };
+    const sauvegarde: SauvegardeValidee = {
+      meta: { format: FORMAT_SAUVEGARDE, versionFormat: 1, versionSchema: 1, versionApp: '0.1.0', creeLe: '2026-11-30T20:00:00.000Z', poste: 'Caisse', piecesJointes: 'fichiers' as const, compteurs: { ...zero, piecesJointes: 1 } },
+      tables: { operations: [], depots: [], piecesJointes: [piece], journees: [], importLots: [], profilsImport: [], audit: [], outbox: [], parametres: [] },
+      piecesRetypees: [{ id: 'pj-gif', nom: 'bordereau.gif', typeMimeOrigine: 'image/gif' }],
+    };
+    render(
+      <FournisseurToasts>
+        <DialogueRestauration etape={{ type: 'apercu', nom: 'sauvegarde.zip', sauvegarde, actuels: zero }} onEtape={() => undefined} onFermer={() => undefined} onAutreFichier={() => undefined} />
+      </FournisseurToasts>,
+    );
+    const dialogue = await screen.findByRole('dialog', { name: 'Restaurer une sauvegarde' });
+    expect(normaliser(within(dialogue).getByRole('note').textContent)).toMatch(/1 justificatif d’un format non pris en charge sera disponible en téléchargement seulement/);
   });
 
   it('refuse un fichier de restauration invalide sans rien modifier', async () => {

@@ -6,7 +6,8 @@
 import { useState, type FormEvent } from 'react';
 import { formaterDateHeure } from '@/domaine/dates';
 import { messageErreur } from '@/donnees/erreurs';
-import { TABLES_SAUVEGARDEES, LIBELLES_TABLES, type CompteursSauvegarde, type SauvegardeValidee } from '@/sauvegarde/format';
+import { messagePiecesTelechargementSeul } from '@/sauvegarde/export';
+import { compterPiecesTelechargementSeul, TABLES_SAUVEGARDEES, LIBELLES_TABLES, type CompteursSauvegarde, type SauvegardeValidee } from '@/sauvegarde/format';
 import { dechiffrerFichierSauvegarde, lireFichierSauvegarde } from '@/sauvegarde/lecture';
 import { compterDonneesActuelles, restaurerSauvegarde } from '@/sauvegarde/restauration';
 import type { EnveloppeChiffree } from '@/securite/chiffrement';
@@ -14,6 +15,7 @@ import { Bouton } from '@/ui/Bouton';
 import { CaseACocher, ChampTexte } from '@/ui/Champ';
 import { Dialogue } from '@/ui/Dialogue';
 import { IconeAlerte } from '@/ui/icones';
+import { useActionUnique } from '@/ui/actionUnique';
 import { useToast } from '@/ui/Toasts';
 
 export type EtapeRestauration =
@@ -92,25 +94,28 @@ function EtapeApercu({
 }) {
   const toast = useToast();
   const [compris, setCompris] = useState(false);
-  const [chargement, setChargement] = useState(false);
+  // Revue K (défaut n° 2) : une seule restauration (verrou synchrone, double clic).
+  const action = useActionUnique();
+  const chargement = action.enCours;
   const [erreur, setErreur] = useState<string | null>(null);
   const { meta } = etape.sauvegarde;
+  // Revue K (D-16) : justificatifs d'un format non pris en charge, restaurés en téléchargement seul.
+  const telechargementSeul = messagePiecesTelechargementSeul(compterPiecesTelechargementSeul(etape.sauvegarde.tables.piecesJointes), 'restauration');
 
-  const restaurer = async () => {
-    setChargement(true);
-    onChargement(true);
-    setErreur(null);
-    try {
-      await restaurerSauvegarde(etape.sauvegarde);
-      toast.succes('Sauvegarde restaurée');
-      onFermer();
-    } catch (err) {
-      setErreur(messageErreur(err));
-    } finally {
-      setChargement(false);
-      onChargement(false);
-    }
-  };
+  const restaurer = () =>
+    action.executer(async () => {
+      onChargement(true);
+      setErreur(null);
+      try {
+        await restaurerSauvegarde(etape.sauvegarde);
+        toast.succes('Sauvegarde restaurée');
+        onFermer();
+      } catch (err) {
+        setErreur(messageErreur(err));
+      } finally {
+        onChargement(false);
+      }
+    });
 
   return (
     <div className="flex flex-col gap-4">
@@ -153,6 +158,12 @@ function EtapeApercu({
           ))}
         </tbody>
       </table>
+      {telechargementSeul ? (
+        <p role="note" className="flex gap-3 rounded-champ bg-attention-fond p-3 text-attention">
+          <IconeAlerte className="mt-0.5 shrink-0" />
+          <span>{telechargementSeul}</span>
+        </p>
+      ) : null}
       <div className="flex gap-3 rounded-champ bg-critique-fond p-3 text-critique">
         <IconeAlerte className="mt-0.5 shrink-0" />
         <p className="font-semibold">

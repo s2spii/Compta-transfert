@@ -7,7 +7,9 @@ import { useNavigate } from 'react-router';
 import { chemins } from '@/chemins';
 import { decrireOperation, annulerOperation, LONGUEUR_MIN_MOTIF, restaurerOperation, supprimerOperation, validerOperation } from '@/donnees/operations';
 import { ErreurJourneeCloturee, messageErreur } from '@/donnees/erreurs';
+import { joursCloturesApres } from '@/donnees/journees';
 import type { Operation } from '@/domaine/types';
+import { useActionUnique } from '@/ui/actionUnique';
 import { ConfirmerDialogue } from '@/ui/Dialogue';
 import { useToast } from '@/ui/Toasts';
 import { AvertissementJoursClotures, useConfirmationEcritureAnterieure } from '../Journee/ConfirmationAnterieure';
@@ -15,8 +17,13 @@ import { AvertissementJoursClotures, useConfirmationEcritureAnterieure } from '.
 type Demande = { action: 'annuler' | 'supprimer'; operation: Operation } | null;
 
 export interface ActionsOperation {
+  /** Résout `false` sans rien faire si une autre validation ou restauration est en cours (revue K). */
   valider: (op: Operation) => Promise<boolean>;
   restaurer: (op: Operation) => Promise<boolean>;
+  /** Vrai pendant une validation ou une restauration (désactiver les boutons). */
+  enCours: boolean;
+  /** Identifiant de l'opération en cours de validation ou de restauration. */
+  idEnCours: string | null;
   demanderAnnulation: (op: Operation) => void;
   demanderSuppression: (op: Operation) => void;
   dialogues: ReactNode;
@@ -31,6 +38,10 @@ export function useActionsOperation(options: { apresSuppression?: () => void } =
   // journées clôturées suivantes ; annuler ou supprimer une opération validée aussi (avertissement).
   const confirmationAnterieure = useConfirmationEcritureAnterieure();
   const { confirmer: confirmerAnterieure } = confirmationAnterieure;
+  // Revue K (défaut n° 2) : une validation ou restauration à la fois (verrou synchrone posé avant
+  // la confirmation D-19, qui lit la base).
+  const action = useActionUnique();
+  const { executer } = action;
 
   const signaler = useCallback(
     (e: unknown) => {
@@ -44,33 +55,58 @@ export function useActionsOperation(options: { apresSuppression?: () => void } =
   );
 
   const valider = useCallback(
-    async (op: Operation) => {
-      try {
-        if (!(await confirmerAnterieure([op.jour]))) return false;
-        await validerOperation(op.id, { versionAttendue: op.version });
-        toast.succes('Opération validée');
-        return true;
-      } catch (e) {
-        signaler(e);
-        return false;
-      }
-    },
-    [signaler, toast, confirmerAnterieure],
+    async (op: Operation) =>
+      (await executer(async () => {
+        try {
+          if (!(await confirmerAnterieure([op.jour]))) return false;
+          await validerOperation(op.id, { versionAttendue: op.version });
+          toast.succes('Opération validée');
+          return true;
+        } catch (e) {
+          signaler(e);
+          return false;
+        }
+      }, op.id)) ?? false,
+    [signaler, toast, confirmerAnterieure, executer],
   );
 
   const restaurer = useCallback(
+    async (op: Operation) =>
+      (await executer(async () => {
+        try {
+          if (op.statut === 'validee' && !(await confirmerAnterieure([op.jour]))) return false;
+          await restaurerOperation(op.id);
+          toast.succes('Opération restaurée');
+          return true;
+        } catch (e) {
+          signaler(e);
+          return false;
+        }
+      }, op.id)) ?? false,
+    [signaler, toast, confirmerAnterieure, executer],
+  );
+
+  /**
+   * « Restaurer » depuis la notification de suppression (D-19, revue K) : la page qui portait les
+   * dialogues a pu être quittée ; une opération validée datée d'avant une journée clôturée se
+   * restaure donc depuis la corbeille, qui demande la confirmation.
+   */
+  const restaurerDepuisNotification = useCallback(
     async (op: Operation) => {
       try {
-        if (op.statut === 'validee' && !(await confirmerAnterieure([op.jour]))) return false;
+        if (op.statut === 'validee' && (await joursCloturesApres(op.jour)).length > 0) {
+          toast.info('Cette opération est datée d’avant une journée clôturée : restaurez-la depuis la corbeille, qui vous demandera confirmation.', {
+            action: { libelle: 'Ouvrir la corbeille', onClick: () => void naviguer(chemins.corbeille) },
+          });
+          return;
+        }
         await restaurerOperation(op.id);
         toast.succes('Opération restaurée');
-        return true;
       } catch (e) {
         signaler(e);
-        return false;
       }
     },
-    [signaler, toast, confirmerAnterieure],
+    [naviguer, signaler, toast],
   );
 
   const fermer = useCallback(() => setDemande(null), []);
@@ -115,7 +151,7 @@ export function useActionsOperation(options: { apresSuppression?: () => void } =
           const op = demande.operation;
           await supprimerOperation(op.id, { versionAttendue: op.version });
           toast.succes('Opération supprimée', {
-            action: { libelle: 'Restaurer', onClick: () => void restaurerOperation(op.id).then(() => toast.succes('Opération restaurée'), signaler) },
+            action: { libelle: 'Restaurer', onClick: () => void restaurerDepuisNotification(op) },
           });
           apresSuppression?.();
         }}
@@ -127,6 +163,8 @@ export function useActionsOperation(options: { apresSuppression?: () => void } =
   return {
     valider,
     restaurer,
+    enCours: action.enCours,
+    idEnCours: action.cle,
     demanderAnnulation: (operation) => setDemande({ action: 'annuler', operation }),
     demanderSuppression: (operation) => setDemande({ action: 'supprimer', operation }),
     dialogues,

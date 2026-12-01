@@ -16,6 +16,7 @@ import { Carte } from '@/ui/Carte';
 import { ChampMontant } from '@/ui/ChampMontant';
 import { MontantAffiche } from '@/ui/MontantAffiche';
 import { SelecteurDate } from '@/ui/SelecteurDate';
+import { useActionUnique } from '@/ui/actionUnique';
 import { useToast } from '@/ui/Toasts';
 import { evaluerEcart } from '../Journee/ecart';
 import { IndicateurEcart } from '../Journee/IndicateurEcart';
@@ -40,25 +41,26 @@ function FormulaireJour({ jour, donnees }: { jour: Jour; donnees: DonneesBalance
   const [saisies, setSaisies] = useState<Partial<Record<Operateur, number | null>>>({});
   // Revue #13 : une saisie illisible n'est pas un effacement ; elle bloque l'enregistrement.
   const [invalides, setInvalides] = useState<ReadonlySet<Operateur>>(new Set());
-  const [enCours, setEnCours] = useState(false);
+  // Revue K (défaut n° 2) : un seul enregistrement à la fois (verrou synchrone).
+  const action = useActionUnique();
+  const enCours = action.enCours;
   const operateursInvalides = OPERATEURS_ORDONNES.filter((op) => invalides.has(op));
   const { operations, depots, parametres } = donnees;
   const recap = useMemo(() => recapJournee(jour, operations, depots, journee, parametres), [jour, operations, depots, journee, parametres]);
   const cloturee = journee?.statut === 'cloturee';
   const modifie = OPERATEURS.some((op) => saisies[op] !== undefined);
 
-  async function enregistrer() {
-    if (operateursInvalides.length > 0) return;
-    setEnCours(true);
-    try {
-      await saisirConstatee(jour, saisies);
-      setSaisies({});
-      toast.succes('Balances constatées enregistrées');
-    } catch (e) {
-      toast.erreur(messageErreur(e));
-    } finally {
-      setEnCours(false);
-    }
+  function enregistrer() {
+    return action.executer(async () => {
+      if (operateursInvalides.length > 0) return;
+      try {
+        await saisirConstatee(jour, saisies);
+        setSaisies({});
+        toast.succes('Balances constatées enregistrées');
+      } catch (e) {
+        toast.erreur(messageErreur(e));
+      }
+    });
   }
 
   if (!journee) return <p className="text-encre-douce">Chargement…</p>;

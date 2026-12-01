@@ -120,10 +120,14 @@ export async function restaurerSauvegarde(s: SauvegardeValidee, options: Options
     await db.parametres.put(parametres);
     const compteursApres = await compterDonneesActuelles();
     const empreinte = s.empreinteFichier ?? null;
+    const piecesRetypees = s.piecesRetypees ?? [];
     const morceaux = [
       `Restauration ${origine === 'fichier' ? 'de la sauvegarde' : 'de l’instantané'} du ${formaterDateHeure(s.meta.creeLe)} (poste « ${s.meta.poste} ») : ${resumeCompteurs(s.meta.compteurs)}`,
       empreinte ? `empreinte SHA-256 ${empreinte.slice(0, 12)}…` : null,
       `journal d’audit local conservé, ${pluriel(ajoutees.length, 'entrée ajoutée', 'entrées ajoutées')} depuis la sauvegarde`,
+      piecesRetypees.length > 0
+        ? `${pluriel(piecesRetypees.length, 'justificatif')} d’un format non pris en charge (${[...new Set(piecesRetypees.map((p) => p.typeMimeOrigine || 'type inconnu'))].join(', ')}) restauré${piecesRetypees.length > 1 ? 's' : ''} en téléchargement seulement`
+        : null,
       divergentes > 0
         ? `ATTENTION : ${divergentes === 1 ? '1 entrée du journal de la sauvegarde diffère' : `${divergentes} entrées du journal de la sauvegarde diffèrent`} de l’entrée locale (version locale conservée)`
         : null,
@@ -141,6 +145,7 @@ export async function restaurerSauvegarde(s: SauvegardeValidee, options: Options
         entreesAuditAjoutees: ajoutees.length,
         entreesAuditDivergentes: divergentes,
         instantaneSecurite: securite?.id ?? null,
+        piecesRetypees,
       },
     });
     return {

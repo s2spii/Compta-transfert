@@ -19,6 +19,7 @@ import { DialogueQuitter } from '@/ui/DialogueQuitter';
 import { purgerBrouillons, useBrouillonFormulaire } from '@/ui/hooks';
 import { MontantAffiche } from '@/ui/MontantAffiche';
 import { EnTetePage } from '@/ui/Navigation';
+import { useActionUnique } from '@/ui/actionUnique';
 import { useToast } from '@/ui/Toasts';
 import { useActionsOperation } from './ActionsOperation';
 import { useConfirmationEcritureAnterieure } from '../Journee/ConfirmationAnterieure';
@@ -81,13 +82,13 @@ function DetailOperation({ operation: op }: { operation: Operation }) {
             <>
               {modifiable ? <Bouton onClick={() => setEdition(true)}>Modifier</Bouton> : null}
               {!enCorbeille && op.statut === 'brouillon' ? (
-                <Bouton variante="principal" onClick={() => void actions.valider(op)}>
+                <Bouton variante="principal" onClick={() => void actions.valider(op)} chargement={actions.idEnCours === op.id} disabled={actions.enCours}>
                   Valider
                 </Bouton>
               ) : null}
               {!enCorbeille && op.statut !== 'annulee' ? <Bouton onClick={() => actions.demanderAnnulation(op)}>Annuler l’opération</Bouton> : null}
               {enCorbeille ? (
-                <Bouton variante="principal" onClick={() => void actions.restaurer(op)}>
+                <Bouton variante="principal" onClick={() => void actions.restaurer(op)} chargement={actions.idEnCours === op.id} disabled={actions.enCours}>
                   Restaurer
                 </Bouton>
               ) : (
@@ -179,11 +180,17 @@ function EditionOperation({ operation: op, onTermine }: { operation: Operation; 
   }, [op.id, cleBrouillon]);
   const [erreurs, setErreurs] = useState<ErreursOperation>({});
   const [erreurGlobale, setErreurGlobale] = useState<{ message: string; jour?: string } | null>(null);
-  const [enCours, setEnCours] = useState(false);
   const [termine, setTermine] = useState(false);
   const confirmationAnterieure = useConfirmationEcritureAnterieure();
+  // Revue K (défaut n° 2) : verrou synchrone posé AVANT la confirmation D-19 (lecture asynchrone).
+  const action = useActionUnique();
 
-  async function enregistrer() {
+  function enregistrer() {
+    return action.executer(enregistrerUneFois);
+  }
+
+  async function enregistrerUneFois() {
+    if (termine) return;
     const r = construireSaisie(brouillon.valeur, { edition: true });
     if (!r.ok) {
       setErreurs(r.erreurs);
@@ -204,7 +211,6 @@ function EditionOperation({ operation: op, onTermine }: { operation: Operation; 
         (s.commissionCentimes ?? 0) !== op.commissionCentimes ||
         (s.devise ?? op.devise) !== op.devise);
     if (impacteBalance && !(await confirmationAnterieure.confirmer([op.jour, jourLocal(s.dateHeure)]))) return;
-    setEnCours(true);
     try {
       await modifierOperation(op.id, r.saisie, { versionAttendue });
       toast.succes('Opération modifiée');
@@ -216,8 +222,6 @@ function EditionOperation({ operation: op, onTermine }: { operation: Operation; 
       else if (e instanceof ErreurJourneeCloturee) setErreurGlobale({ message: e.message, jour: e.jour });
       else if (e instanceof ErreurConflitVersion) setErreurGlobale({ message: `${e.message} Annulez la modification pour recharger la version à jour.` });
       else setErreurGlobale({ message: messageErreur(e) });
-    } finally {
-      setEnCours(false);
     }
   }
 
@@ -253,7 +257,7 @@ function EditionOperation({ operation: op, onTermine }: { operation: Operation; 
         ) : null}
         <ChampsOperation valeur={brouillon.valeur} setValeur={brouillon.setValeur} erreurs={erreurs} deviseParDefaut={parametres?.deviseParDefaut ?? 'EUR'} edition />
         <div className="mt-6 flex flex-col gap-2 sm:flex-row">
-          <Bouton type="submit" variante="principal" chargement={enCours}>
+          <Bouton type="submit" variante="principal" chargement={action.enCours} disabled={termine}>
             Enregistrer les modifications
           </Bouton>
           <Bouton
@@ -262,7 +266,7 @@ function EditionOperation({ operation: op, onTermine }: { operation: Operation; 
               setTermine(true);
               onTermine();
             }}
-            disabled={enCours}
+            disabled={action.enCours}
           >
             Annuler la modification
           </Bouton>

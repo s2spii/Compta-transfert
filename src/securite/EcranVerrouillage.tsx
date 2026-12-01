@@ -5,6 +5,7 @@
 import { clsx } from 'clsx';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { messageErreur } from '@/donnees/erreurs';
+import { useActionUnique } from '@/ui/actionUnique';
 import { IconeEffacer, IconeValider } from './icones';
 import { LONGUEUR_MAX_PIN, messageFormatPin } from './pin';
 import { messageEchec, tenterDeverrouillage } from './verrouillage';
@@ -44,7 +45,9 @@ export function EcranVerrouillage({ poste, bloqueJusquA, onDeverrouille }: Propr
   const champ = useRef<HTMLInputElement>(null);
   const [code, setCode] = useState('');
   const [message, setMessage] = useState<string | null>(null);
-  const [verification, setVerification] = useState(false);
+  // Revue K (défaut n° 2) : un seul essai à la fois (verrou synchrone : double Entrée, double clic).
+  const essai = useActionUnique();
+  const verification = essai.enCours;
   const maintenant = useMaintenant(bloqueJusquA !== null);
   const restantMs = bloqueJusquA ? Date.parse(bloqueJusquA) - maintenant : 0;
   const bloque = restantMs > 0;
@@ -60,7 +63,7 @@ export function EcranVerrouillage({ poste, bloqueJusquA, onDeverrouille }: Propr
     setCode(valeur.replace(/\D/g, '').slice(0, LONGUEUR_MAX_PIN));
   };
 
-  const soumettre = async (e?: FormEvent) => {
+  const soumettre = (e?: FormEvent) => {
     e?.preventDefault();
     if (desactive) return;
     const probleme = messageFormatPin(code);
@@ -68,21 +71,20 @@ export function EcranVerrouillage({ poste, bloqueJusquA, onDeverrouille }: Propr
       setMessage(probleme);
       return;
     }
-    setVerification(true);
-    setMessage(null);
-    try {
-      const resultat = await tenterDeverrouillage(code);
-      setCode('');
-      if (resultat.ok) {
-        onDeverrouille();
-        return;
+    void essai.executer(async () => {
+      setMessage(null);
+      try {
+        const resultat = await tenterDeverrouillage(code);
+        setCode('');
+        if (resultat.ok) {
+          onDeverrouille();
+          return;
+        }
+        setMessage(messageEchec(resultat));
+      } catch (erreur) {
+        setMessage(messageErreur(erreur));
       }
-      setMessage(messageEchec(resultat));
-    } catch (erreur) {
-      setMessage(messageErreur(erreur));
-    } finally {
-      setVerification(false);
-    }
+    });
   };
 
   return (
@@ -111,7 +113,7 @@ export function EcranVerrouillage({ poste, bloqueJusquA, onDeverrouille }: Propr
           </p>
         </div>
 
-        <form onSubmit={(e) => void soumettre(e)} className="flex flex-col gap-3" noValidate>
+        <form onSubmit={soumettre} className="flex flex-col gap-3" noValidate>
           <label htmlFor={`${id}-code`} className="font-semibold">
             Code PIN
           </label>

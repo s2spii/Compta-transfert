@@ -57,6 +57,8 @@ export const ACTIONS_AUDIT = [
   'sauvegarde',
   'restauration_sauvegarde',
   'verrouillage',
+  /** Revue K (D-19) : montants figés d'une journée clôturée recalculés (retrait de la démonstration). */
+  'refigeage',
 ] as const;
 export type ActionAudit = (typeof ACTIONS_AUDIT)[number];
 
@@ -206,7 +208,11 @@ export interface PieceJointe {
 
 // ─── Journée ────────────────────────────────────────────────────────────────
 
-export type ActionHistoriqueJournee = 'cloture' | 'reouverture' | 'saisie_constatee';
+/**
+ * `refigeage` (revue K, D-19) : montants figés recalculés sans rouvrir la journée (retrait des
+ * données de démonstration) ; l'ancien figeage est conservé dans `figeeAnterieure`.
+ */
+export type ActionHistoriqueJournee = 'cloture' | 'reouverture' | 'saisie_constatee' | 'refigeage';
 
 export interface EvenementJournee {
   action: ActionHistoriqueJournee;
@@ -215,7 +221,8 @@ export interface EvenementJournee {
   justification?: string | undefined;
   /**
    * Réouverture (revue #8, D-19) : montants qui étaient figés par la clôture annulée. La
-   * re-clôture fige de nouveaux montants ; l'historique garde ainsi les précédents.
+   * re-clôture fige de nouveaux montants ; l'historique garde ainsi les précédents. Refigeage
+   * (revue K) : montants figés remplacés.
    */
   figeeAnterieure?: ClotureFigee | undefined;
 }

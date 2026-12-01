@@ -12,6 +12,7 @@ import { Badge } from '@/ui/Badge';
 import { Bouton } from '@/ui/Bouton';
 import { ChampTexte, Selecteur } from '@/ui/Champ';
 import { Dialogue } from '@/ui/Dialogue';
+import { useActionUnique } from '@/ui/actionUnique';
 import { useToast } from '@/ui/Toasts';
 import { Section } from './commun';
 
@@ -45,12 +46,18 @@ function FormulairePin({ mode, onFermer, onChargement }: { mode: ModeDialogue; o
   const [nouveau, setNouveau] = useState('');
   const [confirmation, setConfirmation] = useState('');
   const [erreurs, setErreurs] = useState<Partial<Record<'ancien' | 'nouveau' | 'confirmation', string>>>({});
-  const [chargement, setChargement] = useState(false);
+  // Revue K (défaut n° 2) : une seule vérification à la fois (verrou synchrone, double clic).
+  const action = useActionUnique();
+  const chargement = action.enCours;
   const avecAncien = mode !== 'activer';
   const avecNouveau = mode !== 'desactiver';
 
-  const valider = async (e: FormEvent) => {
+  const valider = (e: FormEvent) => {
     e.preventDefault();
+    void action.executer(validerUneFois);
+  };
+
+  const validerUneFois = async () => {
     const problemes: typeof erreurs = {};
     if (avecAncien && ancien === '') problemes.ancien = 'Saisissez le code actuel.';
     if (avecNouveau) {
@@ -60,7 +67,6 @@ function FormulairePin({ mode, onFermer, onChargement }: { mode: ModeDialogue; o
     }
     setErreurs(problemes);
     if (Object.keys(problemes).length > 0) return;
-    setChargement(true);
     onChargement(true);
     try {
       if (mode === 'desactiver') {
@@ -79,7 +85,6 @@ function FormulairePin({ mode, onFermer, onChargement }: { mode: ModeDialogue; o
         setErreurs({ nouveau: erreur.message });
       } else toast.erreur(messageErreur(erreur));
     } finally {
-      setChargement(false);
       onChargement(false);
     }
   };
