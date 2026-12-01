@@ -3,12 +3,14 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import { messageErreur } from '@/donnees/erreurs';
-import { chargerDonneesDemo } from '@/donnees/demo';
-import { useNombreOperations } from '@/donnees/hooks';
+import { chargerDonneesDemo, retirerDonneesDemo } from '@/donnees/demo';
+import { useEtatDemo } from '@/donnees/hooks';
+import { pluriel } from '@/domaine/texte';
 import { demanderStockagePersistant, formaterOctets, lireEtatStockage, type EtatStockage } from '@/pwa/stockage';
 import { VERSION_APP } from '@/sauvegarde/version';
 import { Badge } from '@/ui/Badge';
 import { Bouton } from '@/ui/Bouton';
+import { ConfirmerDialogue } from '@/ui/Dialogue';
 import { Squelette } from '@/ui/Etats';
 import { useEnLigne } from '@/ui/hooks';
 import { useToast } from '@/ui/Toasts';
@@ -103,8 +105,9 @@ export function SectionStockage() {
 
 export function SectionDemo() {
   const toast = useToast();
-  const nombre = useNombreOperations();
+  const etat = useEtatDemo();
   const [chargement, setChargement] = useState(false);
+  const [confirmation, setConfirmation] = useState(false);
 
   const charger = async () => {
     setChargement(true);
@@ -118,23 +121,55 @@ export function SectionDemo() {
     }
   };
 
+  const demo = etat?.demo;
+  const presentes = demo !== undefined && demo.operations + demo.depots + demo.journees > 0;
+
   return (
     <Section
       id="demo"
       titre="Données de démonstration"
       intro={<p>Un mois d’activité fictive sur les trois opérateurs, pour découvrir l’application avant de saisir vos vraies opérations.</p>}
     >
-      {nombre === undefined ? (
+      {etat === undefined ? (
         <Squelette lignes={1} />
-      ) : nombre === 0 ? (
+      ) : etat.baseVide ? (
         <Bouton onClick={() => void charger()} chargement={chargement}>
           Charger les données de démonstration
         </Bouton>
+      ) : presentes ? (
+        <div className="flex flex-col items-start gap-3">
+          <p>
+            Des données de démonstration sont présentes : {pluriel(demo.operations, 'opération')}, {pluriel(demo.depots, 'dépôt')},{' '}
+            {pluriel(demo.journees, 'journée')}. Retirez-les avant de travailler sur vos vraies opérations.
+          </p>
+          <Bouton variante="danger" onClick={() => setConfirmation(true)}>
+            Retirer les données de démonstration
+          </Bouton>
+        </div>
       ) : (
         <p className="text-encre-douce">
-          Indisponible : la base contient déjà des opérations. Les données de démonstration ne peuvent être chargées que sur une base vide.
+          Indisponible : la base contient déjà des données (opérations, dépôts, journées ou imports). Les données de démonstration ne peuvent
+          être chargées que sur une base totalement vide.
         </p>
       )}
+      <ConfirmerDialogue
+        ouvert={confirmation}
+        onFermer={() => setConfirmation(false)}
+        titre="Retirer les données de démonstration ?"
+        message={
+          demo
+            ? `${pluriel(demo.operations, 'opération')}, ${pluriel(demo.depots, 'dépôt')} et ${pluriel(demo.journees, 'journée')} de démonstration (journées clôturées comprises) seront supprimés définitivement. Vos opérations et dépôts réels ne sont pas touchés ; le journal d’audit est conservé.`
+            : ''
+        }
+        libelleConfirmer="Retirer définitivement"
+        onConfirmer={async () => {
+          const resultat = await retirerDonneesDemo();
+          toast.succes(
+            `Données de démonstration retirées : ${pluriel(resultat.operations, 'opération')}, ${pluriel(resultat.depots, 'dépôt')}` +
+              (resultat.journeesConservees.length > 0 ? ` (${pluriel(resultat.journeesConservees.length, 'journée conservée', 'journées conservées')} : elles contiennent des données réelles)` : ''),
+          );
+        }}
+      />
     </Section>
   );
 }

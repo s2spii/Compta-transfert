@@ -169,4 +169,20 @@ describe('page Balances', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Enregistrer la balance constatée' }));
     await waitFor(async () => expect((await obtenirJournee(aujourdhui())).balancesConstatees.WU).toBe(6_000));
   });
+
+  it('bloque l’enregistrement tant qu’une constatée est illisible, sans effacer la valeur (#13)', async () => {
+    const { saisirConstatee } = await import('@/donnees/journees');
+    await semer();
+    await saisirConstatee(aujourdhui(), { WU: 6_000 });
+    afficher();
+    const champ = await screen.findByLabelText('Constatée Western Union');
+    await waitFor(() => expect(champ).toHaveValue('60,00'));
+    await userEvent.clear(champ);
+    await userEvent.type(champ, '1 2');
+    const bouton = screen.getByRole('button', { name: 'Enregistrer la balance constatée' });
+    expect(bouton).toBeDisabled();
+    expect(screen.getAllByRole('alert').some((a) => /Montant illisible pour Western Union/.test(texte(a)))).toBe(true);
+    await userEvent.click(bouton);
+    expect((await obtenirJournee(aujourdhui())).balancesConstatees.WU).toBe(6_000);
+  });
 });

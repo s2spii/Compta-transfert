@@ -103,10 +103,10 @@ interface MetaEnregistrement {
 `dateHeure`, `jour`, `montantCentimes`, `devise`, `repartition: { operateur, montantCentimes }[]` (somme = montant, au moins une ligne), `reference?`, `banque?`, `compteMasque?` (uniquement les 4 derniers caractères, ex. `•••• 1234`), `commentaire?`, `pieceJointeId?`, `statut: 'valide' | 'annule'`, `motifAnnulation?`.
 
 ### PieceJointe
-`id`, `nom`, `typeMime` (`image/*` ou `application/pdf`), `tailleOctets` (≤ 10 Mo), `contenu: Blob`, `creeLe`.
+`id`, `nom`, `typeMime` (liste blanche D‑19 : `image/jpeg`, `image/png`, `image/webp`, `image/heic`, `image/heif`, `application/pdf`), `tailleOctets` (≤ 10 Mo), `contenu: Blob`, `creeLe`.
 
 ### Journee (clé = `jour`)
-`statut: 'ouverte' | 'cloturee'`, `balancesConstatees: Partial<Record<Operateur, centimes>>`, `commentaire?`, `clotureeLe?`, `clotureePar?`, `historique: { action: 'cloture' | 'reouverture' | 'saisie_constatee', le, par, justification? }[]`, `modifieLe`, `version`.
+`statut: 'ouverte' | 'cloturee'`, `balancesConstatees: Partial<Record<Operateur, centimes>>`, `commentaire?`, `clotureeLe?`, `clotureePar?`, `figee?` (montants figés à la clôture, D‑19), `demo?` (D‑19), `historique: { action: 'cloture' | 'reouverture' | 'saisie_constatee', le, par, justification?, figeeAnterieure? }[]`, `modifieLe`, `version`.
 
 ### ImportLot
 `id`, `nomFichier`, `tailleOctets`, `empreinteFichier` (SHA‑256), `profilId`, `importeLe`, `poste`, `statut: 'brouillon' | 'valide' | 'annule'`, `rapport: { total, importees, ignorees, erreurs, doublons, lignes: { numero, statut: 'importee' | 'ignoree' | 'erreur' | 'doublon', messages: string[], correction?: string }[] }`.
@@ -174,6 +174,7 @@ Produites par une fonction pure `detecterAlertes(contexte)` → `{ id, niveau: '
 | `doublon_potentiel` | voir D‑08 |
 | `journee_non_cloturee` | journée passée avec opérations mais non clôturée |
 | `sauvegarde_ancienne` | dernière sauvegarde > `rappelSauvegardeJours` |
+| `cloture_modifiee` | (D‑19, niveau attention) journée clôturée dont le recalcul actuel diffère des montants figés à sa clôture ; lien vers la journée (une alerte par journée, regroupées au‑delà de 3) |
 
 ## D‑08 — Doublons ✅
 
@@ -242,11 +243,14 @@ Fichier → [1] lecture octets → [2] détection encodage (BOM, UTF‑8 strict,
 - L'orchestrateur rédige le plan, délègue par lots à des sous‑agents à **périmètre de fichiers disjoint**, vérifie (build, tests, lint) puis **commite lui‑même** après chaque lot. Les sous‑agents ne commitent pas.
 - Le cahier des charges reçu était tronqué à la section « Organisation par sous‑agents » ; le découpage en sous‑agents est donc défini par l'orchestrateur (voir `PLAN.md`).
 
-## D‑16 — Restauration de sauvegarde et PIN ✅ (lot 2F)
+## D‑16 — Restauration de sauvegarde et PIN ✅ (lot 2F, révisée le 2026‑12‑01 — revue #9)
 
 - Le **code PIN est propre à chaque appareil** : il n'est jamais inclus dans une sauvegarde et une restauration ne le modifie pas (une sauvegarde transportée sur un autre appareil ne déverrouille rien et ne verrouille pas l'appareil cible).
 - La restauration **remplace toutes les données métier** dans une transaction unique (tout ou rien) mais **conserve les instantanés locaux**, dont un instantané « avant restauration » créé automatiquement : une restauration malencontreuse reste réversible.
-- Instantanés locaux : un par jour (au démarrage si le dernier a plus de 24 h), 7 conservés, sans pièces jointes (taille maîtrisée) ; les pièces jointes ne sont protégées que par les exports ZIP.
+- **Journal d'audit conservé (append‑only)** : la restauration ne vide jamais l'audit local ; les entrées d'audit de la sauvegarde y sont **fusionnées** (dédoublonnage par identifiant ; en cas de divergence sur un même identifiant, la version locale est conservée et la divergence est signalée). Restaurer un instantané d'hier n'efface donc pas l'audit du jour, et une sauvegarde falsifiée ne peut pas effacer l'historique local.
+- L'entrée `restauration_sauvegarde` enregistre l'**empreinte SHA‑256 du fichier** restauré (fichier chiffré tel quel ; contenu de l'instantané pour une copie locale), sa **date annoncée** (`meta.creeLe`), les **compteurs avant/après par table**, le nombre d'entrées d'audit ajoutées et divergentes. **Pas de signature HMAC** : une sauvegarde non chiffrée peut être modifiée ; limite documentée dans `docs/SECURITE.md` (§4).
+- À la restauration, les champs dérivés sont contrôlés (revue #10) : `dateHeure` normalisée en UTC, `jour` ≠ jour local de la date ⇒ **refus** (fichier altéré ou autre fuseau), `refNormalisee` et `empreinte` recalculées ; montants bornés à ±`MONTANT_MAX_CENTIMES` dans les schémas ; justificatif d'un type hors liste blanche ⇒ refus (D‑19).
+- Instantanés locaux : un par jour (au démarrage si le dernier a plus de 24 h), **7 quotidiens/manuels conservés** ; les instantanés « **avant restauration** » sont **exclus de cette rotation** (les **3** plus récents sont conservés à part) ; sans pièces jointes (taille maîtrisée) ; les pièces jointes ne sont protégées que par les exports ZIP.
 - La protection `beforeunload` n'est armée que pendant une écriture IndexedDB en cours (middleware Dexie), pour ne pas importuner l'utilisateur à chaque fermeture.
 
 ## D‑17 — Import : règles de sûreté ✅ (revue de code, 2026‑12‑01)
@@ -277,3 +281,23 @@ Une revue indépendante a montré que l'import pouvait compter deux fois une op�
 6. **Typographie française** (`typographie()`) appliquée par les composants d'interface aux textes passés en chaîne.
 7. **E2E** : horloge de départ fixée (mardi 1er décembre 2026, 16 h 30, Paris) pour des tests indépendants de l'heure d'exécution ; service worker bloqué sauf specs dédiées ; mesures de performance à part (`npm run perf`).
 
+
+## D‑19 — Revue de code (lot J) : clôture figée, démonstration, sûreté des écritures ✅ (2026‑12‑01)
+
+Une revue indépendante a relevé des cas où un montant affiché pouvait changer sans trace, une donnée être écrasée ou mélangée. Décisions de l'orchestrateur, appliquées :
+
+1. **Clôture figée** (revue #8). À la clôture, la journée **fige** ses montants (`Journee.figee`, facultatif) : ouverture, totaux envois / réceptions / dépôts (nombre, total, frais, commission, impact sur la balance), clôture calculée **par opérateur et globale**, et les **paramètres de calcul utilisés** (`fraisDansBalance`, `depotsReduisentBalance`, devise). L'historique jusqu'au jour est lu dans la transaction de clôture (aucune écriture concurrente ne s'intercale).
+   - Une journée **clôturée** affiche ses montants **figés** ; ses écarts de rapprochement (constatée − calculée) se mesurent sur la clôture figée (alerte `ecart_rapprochement` comprise). Si le recalcul actuel de l'historique diffère, l'écran Journée affiche « **Écart depuis la clôture : X €** » (par opérateur) avec son explication (écriture antérieure, ou paramètre de calcul modifié), et l'alerte `cloture_modifiee` (D‑07, niveau attention) pointe vers la journée.
+   - Les balances (tableau de bord, Balances) et l'ouverture des journées **ouvertes** restent la somme exacte des mouvements (D‑05.8) : le figeage ne s'applique qu'à l'affichage d'une journée clôturée.
+   - Une écriture (opération validée, dépôt qui réduit la balance) datée d'**avant** la dernière journée clôturée reste possible, mais l'interface demande une **confirmation explicite** : « Cette modification changera l'ouverture des journées clôturées suivantes : … » (création, modification qui change la balance, validation, restauration ; avertissement dans les dialogues d'annulation et de suppression). Les repositories ne bloquent pas (le verrou D‑05 ne porte que sur le jour clôturé lui‑même).
+   - **Réouverture** : les montants figés sont retirés de la journée et conservés dans l'événement de réouverture (`EvenementJournee.figeeAnterieure`) ; la **re‑clôture** fige de nouveaux montants. L'audit garde aussi `avant`/`apres`.
+   - **Compatibilité** : une journée clôturée sans montants figés (données antérieures, sauvegardes v1) est recalculée comme avant. Schéma Dexie inchangé (champ non indexé).
+   - Les montants figés ne servent **pas** de points de reprise pour accélérer les calculs : ils ne seraient identiques au recalcul que si rien n'a changé depuis la clôture, ce qui ne se sait qu'en relisant l'historique (voir `docs/PERFORMANCE.md` §4).
+2. **Données de démonstration** (revue #14). Chargement refusé si la base n'est pas **totalement vide** (aucune opération, aucun dépôt, aucune journée, aucun lot). Chaque opération, dépôt et journée de démonstration porte la marque **`demo: true`** (champ facultatif). Paramètres › « **Retirer les données de démonstration** » (confirmation) supprime définitivement ces seuls enregistrements, journées clôturées comprises, avec une entrée d'audit `purge` (l'audit n'est jamais effacé). Une journée de démonstration qui contient aussi des données réelles est conservée (marque retirée) et nommée dans le compte rendu.
+3. **Justificatifs** (revue #17) : liste blanche `image/jpeg`, `image/png`, `image/webp`, `image/heic`, `image/heif`, `application/pdf` (interface, schéma, restauration). Un justificatif d'un autre type déjà en base n'est jamais ouvert ni affiché : téléchargement forcé en binaire.
+4. **Sauvegarde externe** (revue #19) : avec `showSaveFilePicker` (Chrome, Edge), la date de dernière sauvegarde n'est mise à jour qu'**après l'écriture réussie** du fichier ; sinon (téléchargement), l'application demande « **Le fichier a‑t‑il bien été enregistré ?** » avant de la mettre à jour.
+5. **Brouillons d'édition** (revue #7) : la clé du brouillon d'une modification inclut la **version** de l'enregistrement (`operation-<id>-v<version>`, `depot-<id>-v<version>`) ; un brouillon d'une version périmée n'est jamais réappliqué (il est purgé) ; un brouillon de la même version est restauré avec un bandeau « Brouillon restauré » ; la version attendue est **figée à l'ouverture** du formulaire (conflit détecté par `ErreurConflitVersion`).
+6. **Saisie d'un montant** (revue #13) : `ChampMontant` distingue champ **vidé** (effacement volontaire) et saisie **illisible** (`onChange(centimes, { invalide })`) ; une balance constatée illisible bloque l'enregistrement et n'efface jamais la valeur enregistrée.
+7. **Récapitulatif de journée** (revue #15) : ligne « Part des frais intégrée » quand des frais entrent dans la balance, dépôts signalés « sans effet sur la balance » quand D‑05.6 est désactivé ; l'export CSV du récapitulatif a les colonnes « Part des frais dans la balance » et « Dépôts déduits de la balance » (les colonnes s'additionnent).
+8. **Verrouillage** (revue #16) : « Verrouiller maintenant » verrouille aussi les autres onglets (BroadcastChannel) ; le compteur d'échecs est relu et incrémenté dans la transaction d'écriture (deux essais simultanés comptent pour deux) et l'enregistrement d'un essai ne réécrit jamais le champ `pin`.
+9. **Import** (suites D‑17) : badge « Doublon possible de … » (lien) dans la liste et le détail des opérations ; une opération marquée `doublonPotentielDe` produit une alerte `doublon_potentiel` même hors de la fenêtre de détection ; avec « type selon le signe », un type explicite d'envoi contredit par un montant négatif donne l'avertissement `type_signe_incoherent` ; l'analyse d'import lit l'historique via le cache partagé (D‑18).

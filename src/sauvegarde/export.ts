@@ -129,6 +129,11 @@ async function genererZip(document: DocumentSauvegarde, fichiers: Map<string, Bl
   return (await zip.generateAsync({ type: 'uint8array' })) as Uint8Array<ArrayBuffer>;
 }
 
+/** Nom du fichier de sauvegarde (`sauvegarde_2026-12-01_1405.zip`, `sauvegarde-chiffree_….json`). */
+export function nomFichierSauvegarde(format: FormatSauvegarde, chiffre: boolean, maintenant: Date): string {
+  return chiffre ? nomFichierExport('Sauvegarde chiffrée', 'json', maintenant) : nomFichierExport('Sauvegarde', format, maintenant);
+}
+
 /** Génère le fichier de sauvegarde (sans le télécharger ni rien écrire en base). */
 export async function genererFichierSauvegarde(options: OptionsFichierSauvegarde): Promise<FichierSauvegardeGenere> {
   const maintenant = options.maintenant ?? new Date();
@@ -141,13 +146,13 @@ export async function genererFichierSauvegarde(options: OptionsFichierSauvegarde
     const enveloppe = await chiffrer(octets, options.motDePasse, options.format);
     return {
       blob: new Blob([JSON.stringify(enveloppe)], { type: 'application/json' }),
-      nomFichier: nomFichierExport('Sauvegarde chiffrée', 'json', maintenant),
+      nomFichier: nomFichierSauvegarde(options.format, true, maintenant),
       meta: document.meta,
     };
   }
   return {
     blob: new Blob([octets], { type: options.format === 'zip' ? 'application/zip' : 'application/json' }),
-    nomFichier: nomFichierExport('Sauvegarde', options.format, maintenant),
+    nomFichier: nomFichierSauvegarde(options.format, false, maintenant),
     meta: document.meta,
   };
 }
@@ -172,10 +177,89 @@ export async function enregistrerSauvegardeEffectuee(meta: MetaSauvegarde, detai
   );
 }
 
-/** Génère, télécharge et trace une sauvegarde. */
-export async function exporterSauvegarde(options: OptionsFichierSauvegarde): Promise<FichierSauvegardeGenere> {
-  const fichier = await genererFichierSauvegarde(options);
-  telechargerBlob(fichier.blob, fichier.nomFichier);
-  await enregistrerSauvegardeEffectuee(fichier.meta, { format: options.format, chiffre: Boolean(options.motDePasse) });
-  return fichier;
+/** Fichier ouvert en écriture par le sélecteur d'enregistrement (File System Access). */
+export interface FichierEcrivable {
+  createWritable(): Promise<{ write(donnees: Blob): Promise<void>; close(): Promise<void>; abort?(): Promise<void> }>;
+}
+
+/** `window.showSaveFilePicker` (Chromium) ou équivalent injecté (tests). */
+export type SelecteurEnregistrement = (options: {
+  suggestedName: string;
+  types?: { description: string; accept: Record<string, string[]> }[];
+}) => Promise<FichierEcrivable>;
+
+/** Sélecteur d'enregistrement natif s'il existe (Chrome, Edge sur ordinateur), sinon `null`. */
+export function selecteurEnregistrementNatif(): SelecteurEnregistrement | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as { showSaveFilePicker?: SelecteurEnregistrement };
+  return typeof w.showSaveFilePicker === 'function' ? w.showSaveFilePicker.bind(window) : null;
+}
+
+export type ResultatExportSauvegarde =
+  /** Fichier écrit à l'emplacement choisi : date de sauvegarde mise à jour et tracée. */
+  | { statut: 'enregistree'; fichier: FichierSauvegardeGenere }
+  /**
+   * Téléchargement lancé : le navigateur ne dit pas s'il a abouti. La date n'est PAS mise à jour ;
+   * demander « Le fichier a-t-il bien été enregistré ? » puis appeler `enregistrerSauvegardeEffectuee`.
+   */
+  | { statut: 'telechargee'; fichier: FichierSauvegardeGenere }
+  /** Sélecteur fermé par l'utilisateur : rien n'a été fait. */
+  | { statut: 'annulee' };
+
+export interface DependancesExport {
+  /** Défaut : `selecteurEnregistrementNatif()` ; `null` force le téléchargement. */
+  selecteur?: SelecteurEnregistrement | null;
+  /** Défaut : `telechargerBlob`. */
+  telecharger?: (blob: Blob, nomFichier: string) => void;
+}
+
+function estErreurNommee(e: unknown, nom: string): boolean {
+  return typeof e === 'object' && e !== null && (e as { name?: unknown }).name === nom;
+}
+
+/**
+ * Génère et enregistre une sauvegarde (revue #19). Avec le sélecteur d'enregistrement, la date de
+ * dernière sauvegarde (alerte « sauvegarde ancienne ») n'est mise à jour qu'APRÈS l'écriture
+ * réussie du fichier ; sans lui, le fichier est téléchargé et l'interface demande confirmation.
+ *
+ * Le sélecteur est ouvert AVANT la génération (qui peut prendre plusieurs secondes) : le
+ * navigateur n'accepte de l'ouvrir que juste après le clic de l'utilisateur.
+ */
+export async function exporterSauvegarde(options: OptionsFichierSauvegarde, dependances: DependancesExport = {}): Promise<ResultatExportSauvegarde> {
+  const maintenant = options.maintenant ?? new Date();
+  const chiffre = options.motDePasse !== undefined && options.motDePasse !== '';
+  const selecteur = dependances.selecteur === undefined ? selecteurEnregistrementNatif() : dependances.selecteur;
+  let destination: FichierEcrivable | null = null;
+  if (selecteur) {
+    const zip = options.format === 'zip' && !chiffre;
+    try {
+      destination = await selecteur({
+        suggestedName: nomFichierSauvegarde(options.format, chiffre, maintenant),
+        types: [
+          zip
+            ? { description: 'Sauvegarde Compta-Transfert (ZIP)', accept: { 'application/zip': ['.zip'] } }
+            : { description: 'Sauvegarde Compta-Transfert (JSON)', accept: { 'application/json': ['.json'] } },
+        ],
+      });
+    } catch (e) {
+      if (estErreurNommee(e, 'AbortError')) return { statut: 'annulee' };
+      // Sélecteur refusé (activation expirée, politique du navigateur) : repli sur le téléchargement.
+      destination = null;
+    }
+  }
+  const fichier = await genererFichierSauvegarde({ ...options, maintenant });
+  if (destination) {
+    const flux = await destination.createWritable();
+    try {
+      await flux.write(fichier.blob);
+      await flux.close();
+    } catch (e) {
+      await flux.abort?.().catch(() => undefined);
+      throw e;
+    }
+    await enregistrerSauvegardeEffectuee(fichier.meta, { format: options.format, chiffre });
+    return { statut: 'enregistree', fichier };
+  }
+  (dependances.telecharger ?? telechargerBlob)(fichier.blob, fichier.nomFichier);
+  return { statut: 'telechargee', fichier };
 }

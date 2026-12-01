@@ -22,7 +22,7 @@ import {
   type SaisieOperationImportee,
 } from '@/donnees/importLots';
 import { joursClotures } from '@/donnees/journees';
-import { listerToutesOperations } from '@/donnees/operations';
+import { operationsPourCalcul } from '@/donnees/cacheCalcul';
 import { lireParametres } from '@/donnees/parametres';
 import { evaluerLignes, joursDesLignes, preparerLignes, type AnalyseImport, type CorrectionsLignes, type LigneAnalysee } from './analyse';
 import { empreinteSha256 } from './lecture/empreinte';
@@ -89,7 +89,8 @@ export async function analyserImport(
   const progression = options.surProgression;
   const [parametres, operationsExistantes, preparees] = await Promise.all([
     lireParametres(),
-    listerToutesOperations(),
+    // Historique partagé (D-18) : pas de relecture complète à chaque analyse de l'assistant.
+    operationsPourCalcul(),
     preparerLignes(tableau, configuration, indices, {
       reference: maintenant,
       ...(options.corrections ? { corrections: options.corrections } : {}),

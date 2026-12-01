@@ -1,15 +1,18 @@
 /**
- * Pièces jointes (justificatifs de dépôt) : images ou PDF, 10 Mo maximum, stockées en Blob.
+ * Pièces jointes (justificatifs de dépôt) : photos (JPEG, PNG, WebP, HEIC/HEIF) ou PDF, 10 Mo
+ * maximum, stockées en Blob. Tout autre type (SVG, HTML…) est refusé (revue #17).
  */
-import { schemaPieceJointe, TAILLE_MAX_PIECE_JOINTE_OCTETS } from '@/domaine/schemas';
+import { schemaPieceJointe, TAILLE_MAX_PIECE_JOINTE_OCTETS, TYPES_MIME_PIECE_JOINTE } from '@/domaine/schemas';
 import type { PieceJointe } from '@/domaine/types';
 import { ecrireOutbox, genererId, validerOuLever } from './commun';
 import { db } from './db';
 
 export { TAILLE_MAX_PIECE_JOINTE_OCTETS };
 
-/** Types acceptés par le champ de fichier (`<input accept>`). */
-export const TYPES_PIECE_JOINTE_ACCEPTES = 'image/*,application/pdf';
+/** Types acceptés par le champ de fichier (`<input accept>`) : liste blanche (revue #17). */
+export const TYPES_PIECE_JOINTE_ACCEPTES = TYPES_MIME_PIECE_JOINTE.join(',');
+/** Types acceptés par la prise de photo (caméra). */
+export const TYPES_PHOTO_ACCEPTES = TYPES_MIME_PIECE_JOINTE.filter((t) => t.startsWith('image/')).join(',');
 
 function nomDuFichier(fichier: Blob, nom?: string): string {
   if (nom) return nom;

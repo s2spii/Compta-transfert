@@ -169,6 +169,16 @@ describe('convertirValeurs', () => {
     expect(convertirValeurs({ dateHeure: '01/12/2026 10:00', montant: '100,00' }, c).convertie.type).toBe('ENVOI');
   });
 
+  it('type selon le signe : un type explicite contredit par le signe est signalé (suite revue import)', () => {
+    const c = config({ typeSelonSigne: true });
+    const r = convertirValeurs({ dateHeure: '01/12/2026 10:00', montant: '-50,00', type: 'Send' }, c);
+    expect(r.convertie).toMatchObject({ type: 'RECEPTION', montantCentimes: 5_000 });
+    expect(r.avertissements.type).toMatch(/« Send ».*envoi.*montant négatif.*réception/);
+    // Type cohérent avec le signe, ou cellule vide : rien à signaler.
+    expect(convertirValeurs({ dateHeure: '01/12/2026 10:00', montant: '-50,00', type: 'Paiement' }, c).avertissements.type).toBeUndefined();
+    expect(convertirValeurs({ dateHeure: '01/12/2026 10:00', montant: '-50,00' }, c).avertissements.type).toBeUndefined();
+  });
+
   it('signale un type inconnu ou absent', () => {
     expect(convertirValeurs({ dateHeure: '01/12/2026 10:00', type: 'Change', montant: '10' }, config()).erreurs.type).toBe('Type inconnu : « Change »');
     expect(convertirValeurs({ dateHeure: '01/12/2026 10:00', montant: '10' }, config()).erreurs.type).toBe('Type absent');

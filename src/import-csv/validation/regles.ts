@@ -26,6 +26,7 @@ export const CODES_REGLES = [
   'montant_valide',
   'montant_positif',
   'type_connu',
+  'type_signe_incoherent',
   'operateur_connu',
   'devise_connue',
   'devise_geree',
@@ -291,6 +292,19 @@ export const REGLES: readonly RegleValidation[] = [
                 ? `Ajoutez « ${l.valeurs.type} » aux valeurs d’envoi ou de réception (étape « Colonnes »).`
                 : 'Choisissez la colonne du type, une valeur par défaut, ou « montant négatif = réception » (étape « Colonnes »).',
             },
+          }
+        : null,
+  }),
+  regle({
+    code: 'type_signe_incoherent',
+    libelle: 'Type de la colonne cohérent avec le signe du montant (« montant négatif = réception »)',
+    niveau: 'avertissement',
+    constater: (l) =>
+      l.avertissements?.type
+        ? {
+            message: l.avertissements.type,
+            champ: 'type',
+            correction: { libelle: 'Garder le type de la colonne (envoi) ?', modifications: { type: 'ENVOI' } },
           }
         : null,
   }),

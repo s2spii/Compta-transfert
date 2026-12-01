@@ -94,6 +94,23 @@ export function useBrouillonFormulaire<T>(cle: string, valeurInitiale: T, option
   };
 }
 
+/**
+ * Supprime les brouillons dont la clé commence par `prefixe`, sauf `cleConservee` (revue #7 :
+ * brouillons d'édition d'une version périmée, qui ne doivent jamais être réappliqués).
+ */
+export function purgerBrouillons(prefixe: string, cleConservee: string): void {
+  try {
+    const aSupprimer: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const cle = localStorage.key(i);
+      if (cle?.startsWith(PREFIXE_BROUILLON + prefixe) && cle !== PREFIXE_BROUILLON + cleConservee) aSupprimer.push(cle);
+    }
+    for (const cle of aSupprimer) localStorage.removeItem(cle);
+  } catch {
+    // Stockage indisponible : rien à purger.
+  }
+}
+
 // ─── Avertissement avant de quitter (D-11) ──────────────────────────────────
 
 export interface AvertissementQuitter {

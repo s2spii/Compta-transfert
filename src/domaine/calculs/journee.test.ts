@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { fabriquerDepot, fabriquerJournee, fabriquerOperation, parametres } from '@/test/fabriques';
-import { comparerDepotsAttendus, comparerJournees, comparerRecaps, recapJournee } from './journee';
+import { comparerDepotsAttendus, comparerJournees, comparerRecaps, figerCloture, recapJournee } from './journee';
 
 const p = parametres();
 const JOUR = '2026-12-01';
@@ -169,5 +169,79 @@ describe('comparerDepotsAttendus', () => {
     const c = comparerDepotsAttendus({ debut: JOUR, fin: JOUR }, [], [annule, hors], p);
     expect(c.global.deposeCentimes).toBe(0);
     expect(c.nombreDepots).toBe(0);
+  });
+});
+
+describe('montants figés à la clôture (revue #8)', () => {
+  const ops = [...veilleOps, ...jourOps];
+  const constatees = { WU: 8_500, RIA: -2_000, MG: 3_000 };
+
+  it('figerCloture enregistre ouverture, totaux, clôture calculée et paramètres utilisés', () => {
+    const figee = figerCloture(JOUR, ops, [depotJour], p, '2026-12-01T20:00:00.000Z');
+    const recap = recapJournee(JOUR, ops, [depotJour], undefined, p);
+    expect(figee).toMatchObject({
+      le: '2026-12-01T20:00:00.000Z',
+      devise: 'EUR',
+      fraisDansBalance: p.fraisDansBalance,
+      depotsReduisentBalance: true,
+    });
+    for (const op of ['WU', 'RIA', 'MG'] as const) {
+      expect(figee.parOperateur[op]).toEqual({
+        ouvertureCentimes: recap.parOperateur[op].ouvertureCentimes,
+        envois: recap.parOperateur[op].envois,
+        receptions: recap.parOperateur[op].receptions,
+        depots: recap.parOperateur[op].depots,
+        clotureCalculeeCentimes: recap.parOperateur[op].clotureCalculeeCentimes,
+      });
+    }
+    expect(figee.global.clotureCalculeeCentimes).toBe(recap.global.clotureCalculeeCentimes);
+  });
+
+  it('une journée clôturée affiche ses montants figés même si une journée antérieure change', () => {
+    const figee = figerCloture(JOUR, ops, [depotJour], p, '2026-12-01T20:00:00.000Z');
+    const journee = fabriquerJournee({ jour: JOUR, statut: 'cloturee', balancesConstatees: constatees, figee });
+    const avant = recapJournee(JOUR, ops, [depotJour], journee, p);
+    expect(avant.parOperateur.WU.ecartCentimes).toBe(0);
+    expect(avant.figee).toBe(true);
+    expect(avant.ecartDepuisCloture).toEqual({ parOperateur: { WU: 0, RIA: 0, MG: 0 }, globalCentimes: 0, parametresModifies: false });
+
+    // +100 € sur la veille (journée rouverte) : la journée clôturée ne bouge pas, l'écart depuis la clôture apparaît.
+    const ajout = fabriquerOperation({ operateur: 'WU', dateHeure: '2026-11-30T15:00:00.000Z', montantCentimes: 10_000 });
+    const apres = recapJournee(JOUR, [...ops, ajout], [depotJour], journee, p);
+    expect(apres.parOperateur.WU.ouvertureCentimes).toBe(avant.parOperateur.WU.ouvertureCentimes);
+    expect(apres.parOperateur.WU.clotureCalculeeCentimes).toBe(avant.parOperateur.WU.clotureCalculeeCentimes);
+    expect(apres.parOperateur.WU.ecartCentimes).toBe(0);
+    expect(apres.parOperateur.WU.ecartHorsTolerance).toBe(false);
+    expect(apres.aDesEcarts).toBe(false);
+    expect(apres.ecartDepuisCloture).toEqual({ parOperateur: { WU: 10_000, RIA: 0, MG: 0 }, globalCentimes: 10_000, parametresModifies: false });
+  });
+
+  it('un changement de paramètre de calcul ne modifie pas la journée clôturée, mais est signalé', () => {
+    const figee = figerCloture(JOUR, ops, [depotJour], p, '2026-12-01T20:00:00.000Z');
+    const journee = fabriquerJournee({ jour: JOUR, statut: 'cloturee', balancesConstatees: constatees, figee });
+    const autres = parametres({ fraisDansBalance: { WU: 'frais', RIA: 'aucun', MG: 'aucun' }, depotsReduisentBalance: false });
+    const r = recapJournee(JOUR, ops, [depotJour], journee, autres);
+    expect(r.parOperateur.WU.clotureCalculeeCentimes).toBe(figee.parOperateur.WU.clotureCalculeeCentimes);
+    expect(r.parOperateur.WU.ecartCentimes).toBe(0);
+    // Recalcul : +500 de frais WU, +5 000 et +1 000 de dépôts non déduits.
+    expect(r.ecartDepuisCloture).toEqual({ parOperateur: { WU: 5_500, RIA: 0, MG: 1_000 }, globalCentimes: 6_500, parametresModifies: true });
+  });
+
+  it('une journée clôturée sans montants figés (données antérieures) reste recalculée', () => {
+    const journee = fabriquerJournee({ jour: JOUR, statut: 'cloturee', balancesConstatees: constatees });
+    const ajout = fabriquerOperation({ operateur: 'WU', dateHeure: '2026-11-30T15:00:00.000Z', montantCentimes: 10_000 });
+    const r = recapJournee(JOUR, [...ops, ajout], [depotJour], journee, p);
+    expect(r.figee).toBe(false);
+    expect(r.ecartDepuisCloture).toBeNull();
+    expect(r.parOperateur.WU.ecartCentimes).toBe(-10_000);
+  });
+
+  it('une journée rouverte (statut ouverte) est recalculée même si elle porte encore des montants figés', () => {
+    const figee = figerCloture(JOUR, ops, [depotJour], p, '2026-12-01T20:00:00.000Z');
+    const journee = fabriquerJournee({ jour: JOUR, statut: 'ouverte', balancesConstatees: constatees, figee });
+    const ajout = fabriquerOperation({ operateur: 'WU', dateHeure: '2026-12-01T15:00:00.000Z', montantCentimes: 10_000 });
+    const r = recapJournee(JOUR, [...ops, ajout], [depotJour], journee, p);
+    expect(r.figee).toBe(false);
+    expect(r.parOperateur.WU.ecartCentimes).toBe(-10_000);
   });
 });

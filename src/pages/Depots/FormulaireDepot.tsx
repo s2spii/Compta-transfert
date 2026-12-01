@@ -22,8 +22,9 @@ import { ChampMontant } from '@/ui/ChampMontant';
 import { DialogueQuitter } from '@/ui/DialogueQuitter';
 import { SelecteurDateHeure } from '@/ui/SelecteurDate';
 import { useToast } from '@/ui/Toasts';
-import { useBrouillonFormulaire } from '@/ui/hooks';
+import { purgerBrouillons, useBrouillonFormulaire } from '@/ui/hooks';
 import { MontantAffiche } from '@/ui/MontantAffiche';
+import { useConfirmationEcritureAnterieure } from '../Journee/ConfirmationAnterieure';
 import { ChampPieceJointe } from './PieceJointe';
 import {
   erreurRepartition,
@@ -76,8 +77,16 @@ export interface ProprietesFormulaireDepot {
 
 export function FormulaireDepot({ depot, jour, onTermine, onAnnuler }: ProprietesFormulaireDepot) {
   const modification = depot !== undefined;
-  const cleBrouillon = depot ? `depot-${depot.id}-v${depot.version}` : 'depot-nouveau';
+  // Revue #7 : version (et clé de brouillon) FIGÉES à l'ouverture du formulaire. Le dépôt reçu est
+  // relu en direct : lire `depot.version` à l'enregistrement accepterait d'écraser, sans conflit,
+  // une modification faite entre-temps dans un autre onglet.
+  const [versionAttendue] = useState(depot?.version);
+  const [cleBrouillon] = useState(() => (depot ? `depot-${depot.id}-v${depot.version}` : 'depot-nouveau'));
   const brouillon = useBrouillonFormulaire<EtatFormulaire>(cleBrouillon, etatInitial(depot, jour));
+  const idDepot = depot?.id;
+  useEffect(() => {
+    if (idDepot !== undefined) purgerBrouillons(`depot-${idDepot}-`, cleBrouillon);
+  }, [idDepot, cleBrouillon]);
   const { valeur: v, setValeur } = brouillon;
   const toast = useToast();
   const naviguer = useNavigate();
@@ -95,6 +104,7 @@ export function FormulaireDepot({ depot, jour, onTermine, onAnnuler }: Propriete
   const [tentative, setTentative] = useState(false);
 
   const pjExistante = usePieceJointe(depot?.pieceJointeId);
+  const confirmationAnterieure = useConfirmationEcritureAnterieure();
   const jourSaisi = v.dateHeure ? jourLocal(v.dateHeure) : '';
   const journee = useJournee(jourSaisi || aujourdhui());
   const clotureee = jourSaisi !== '' && journee?.statut === 'cloturee';
@@ -124,6 +134,15 @@ export function FormulaireDepot({ depot, jour, onTermine, onAnnuler }: Propriete
     // Le repository masque aussi le compte, mais on ne lui transmet que la forme masquée.
     const masque = masquerCompte(compte);
 
+    // D-19 : un dépôt qui réduit la balance, daté d'avant une journée clôturée, change son ouverture.
+    const nouveauJour = jourLocal(v.dateHeure);
+    const impacteBalance =
+      (parametres?.depotsReduisentBalance ?? true) &&
+      (!depot ||
+        (depot.statut === 'valide' &&
+          (depot.jour !== nouveauJour || depot.montantCentimes !== v.montantCentimes || JSON.stringify(depot.repartition) !== JSON.stringify(repartition))));
+    if (impacteBalance && !(await confirmationAnterieure.confirmer(depot ? [depot.jour, nouveauJour] : [nouveauJour]))) return;
+
     setEnCours(true);
     try {
       if (depot) {
@@ -138,7 +157,7 @@ export function FormulaireDepot({ depot, jour, onTermine, onAnnuler }: Propriete
           compteMasque: masque ?? null,
         };
         await modifierDepot(depot.id, modifications, {
-          versionAttendue: depot.version,
+          versionAttendue: versionAttendue ?? depot.version,
           ...(fichier ? { pieceJointe: fichier } : retirerExistant ? { pieceJointe: null } : {}),
         });
         toast.succes('Dépôt modifié');
@@ -168,11 +187,20 @@ export function FormulaireDepot({ depot, jour, onTermine, onAnnuler }: Propriete
   return (
     <form onSubmit={(e) => void enregistrer(e)} noValidate className="flex flex-col gap-5">
       <DialogueQuitter modifie={brouillon.modifie && !termine} />
+      {confirmationAnterieure.dialogue}
 
       {brouillon.restaure && !modification ? (
         <p className="rounded-champ border border-trait bg-bic-clair px-3 py-2 text-bic" role="status">
           Votre saisie précédente a été retrouvée. Le numéro de compte, lui, n’est jamais conservé en brouillon.
         </p>
+      ) : null}
+      {brouillon.restaure && brouillon.modifie && modification ? (
+        <div role="status" aria-label="Brouillon restauré" className="flex flex-wrap items-center justify-between gap-2 rounded-champ border border-trait bg-bic-clair px-3 py-2 text-bic">
+          <p>Vos modifications non enregistrées de ce dépôt ont été retrouvées. Vérifiez-les avant d’enregistrer.</p>
+          <Bouton variante="discret" onClick={() => brouillon.effacer()}>
+            Repartir de la version enregistrée
+          </Bouton>
+        </div>
       ) : null}
 
       {clotureee ? (

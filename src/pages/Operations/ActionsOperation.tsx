@@ -10,6 +10,7 @@ import { ErreurJourneeCloturee, messageErreur } from '@/donnees/erreurs';
 import type { Operation } from '@/domaine/types';
 import { ConfirmerDialogue } from '@/ui/Dialogue';
 import { useToast } from '@/ui/Toasts';
+import { AvertissementJoursClotures, useConfirmationEcritureAnterieure } from '../Journee/ConfirmationAnterieure';
 
 type Demande = { action: 'annuler' | 'supprimer'; operation: Operation } | null;
 
@@ -26,6 +27,10 @@ export function useActionsOperation(options: { apresSuppression?: () => void } =
   const naviguer = useNavigate();
   const [demande, setDemande] = useState<Demande>(null);
   const { apresSuppression } = options;
+  // D-19 : valider ou restaurer une opération datée d'avant une clôture change l'ouverture des
+  // journées clôturées suivantes ; annuler ou supprimer une opération validée aussi (avertissement).
+  const confirmationAnterieure = useConfirmationEcritureAnterieure();
+  const { confirmer: confirmerAnterieure } = confirmationAnterieure;
 
   const signaler = useCallback(
     (e: unknown) => {
@@ -41,6 +46,7 @@ export function useActionsOperation(options: { apresSuppression?: () => void } =
   const valider = useCallback(
     async (op: Operation) => {
       try {
+        if (!(await confirmerAnterieure([op.jour]))) return false;
         await validerOperation(op.id, { versionAttendue: op.version });
         toast.succes('Opération validée');
         return true;
@@ -49,12 +55,13 @@ export function useActionsOperation(options: { apresSuppression?: () => void } =
         return false;
       }
     },
-    [signaler, toast],
+    [signaler, toast, confirmerAnterieure],
   );
 
   const restaurer = useCallback(
     async (op: Operation) => {
       try {
+        if (op.statut === 'validee' && !(await confirmerAnterieure([op.jour]))) return false;
         await restaurerOperation(op.id);
         toast.succes('Opération restaurée');
         return true;
@@ -63,7 +70,7 @@ export function useActionsOperation(options: { apresSuppression?: () => void } =
         return false;
       }
     },
-    [signaler, toast],
+    [signaler, toast, confirmerAnterieure],
   );
 
   const fermer = useCallback(() => setDemande(null), []);
@@ -78,6 +85,7 @@ export function useActionsOperation(options: { apresSuppression?: () => void } =
           <>
             <p>{demande ? decrireOperation(demande.operation) : null}</p>
             <p className="mt-2 text-encre-douce">Elle restera visible dans la liste mais ne comptera plus dans les balances.</p>
+            {demande?.operation.statut === 'validee' ? <AvertissementJoursClotures jours={[demande.operation.jour]} /> : null}
           </>
         }
         libelleConfirmer="Annuler l’opération"
@@ -97,6 +105,7 @@ export function useActionsOperation(options: { apresSuppression?: () => void } =
           <>
             <p>{demande ? decrireOperation(demande.operation) : null}</p>
             <p className="mt-2 text-encre-douce">Elle part dans la corbeille : vous pourrez la restaurer tant que vous ne l’avez pas supprimée définitivement.</p>
+            {demande?.operation.statut === 'validee' ? <AvertissementJoursClotures jours={[demande.operation.jour]} /> : null}
           </>
         }
         libelleConfirmer="Supprimer"
@@ -111,6 +120,7 @@ export function useActionsOperation(options: { apresSuppression?: () => void } =
           apresSuppression?.();
         }}
       />
+      {confirmationAnterieure.dialogue}
     </>
   );
 

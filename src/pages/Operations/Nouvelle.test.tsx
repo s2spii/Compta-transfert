@@ -103,4 +103,37 @@ describe('Nouvelle opération', () => {
     await utilisateur.click(within(dialogue).getByRole('button', { name: 'Annuler' }));
     expect(await db.operations.count()).toBe(1);
   });
+
+  it('une opération datée d’avant une journée clôturée demande une confirmation nommant ces journées (D-19)', async () => {
+    const { cloturerJournee } = await import('@/donnees/journees');
+    const { aujourdhui, decalerJour, formaterJour } = await import('@/domaine/dates');
+    const hier = decalerJour(aujourdhui(), -1);
+    const avantHier = decalerJour(aujourdhui(), -2);
+    await cloturerJournee(hier);
+    const utilisateur = userEvent.setup();
+    rendreAvecRoutes(routes, `/operations/nouvelle?jour=${avantHier}`);
+    await saisirRapide(utilisateur);
+    await utilisateur.click(screen.getByRole('button', { name: 'Enregistrer' }));
+
+    const dialogue = await screen.findByRole('dialog', { name: /antérieure à une clôture/i });
+    expect(dialogue).toHaveTextContent(`Cette modification changera l’ouverture de la journée clôturée suivante : ${formaterJour(hier)}`);
+    await utilisateur.click(within(dialogue).getByRole('button', { name: 'Annuler' }));
+    expect(await db.operations.count()).toBe(0);
+
+    await utilisateur.click(screen.getByRole('button', { name: 'Enregistrer' }));
+    await utilisateur.click(within(await screen.findByRole('dialog', { name: /antérieure à une clôture/i })).getByRole('button', { name: 'Enregistrer quand même' }));
+    await waitFor(async () => expect(await db.operations.count()).toBe(1));
+  });
+
+  it('pas de confirmation après la dernière journée clôturée (D-19)', async () => {
+    const { cloturerJournee } = await import('@/donnees/journees');
+    const { aujourdhui, decalerJour } = await import('@/domaine/dates');
+    await cloturerJournee(decalerJour(aujourdhui(), -2));
+    const utilisateur = userEvent.setup();
+    rendreAvecRoutes(routes, '/operations/nouvelle');
+    await saisirRapide(utilisateur);
+    await utilisateur.click(screen.getByRole('button', { name: 'Enregistrer' }));
+    await waitFor(async () => expect(await db.operations.count()).toBe(1));
+    expect(screen.queryByRole('dialog', { name: /antérieure à une clôture/i })).toBeNull();
+  });
 });

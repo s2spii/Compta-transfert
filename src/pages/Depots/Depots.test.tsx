@@ -1,13 +1,16 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { RouterProvider, createMemoryRouter } from 'react-router';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { aujourdhui } from '@/domaine/dates';
 import { db, viderBase } from '@/donnees/db';
+import { modifierDepot } from '@/donnees/depots';
+import { useDepot } from '@/donnees/hooks';
 import { fabriquerDepot, fabriquerOperation } from '@/test/fabriques';
 import { FournisseurToasts } from '@/ui/Toasts';
 import { ComparaisonDepots } from './ComparaisonDepots';
 import { FormulaireDepot } from './FormulaireDepot';
+import { PieceJointeVue } from './PieceJointe';
 
 const espaces = (s: string | null) => (s ?? '').replace(/[\u00a0\u202f]/g, ' ');
 
@@ -103,6 +106,50 @@ describe('FormulaireDepot — compte masqué', () => {
   });
 });
 
+describe('FormulaireDepot — version figée à l’ouverture (revue #7)', () => {
+  function Hote({ id }: { id: string }) {
+    // Comme la page de détail : le dépôt est relu en direct (useLiveQuery).
+    const depot = useDepot(id);
+    if (!depot) return null;
+    return <FormulaireDepot depot={depot} onTermine={() => undefined} />;
+  }
+
+  it('refuse d’écraser une modification faite entre-temps ailleurs', async () => {
+    const user = userEvent.setup();
+    const existant = fabriquerDepot({ banque: 'Banque A', montantCentimes: 5_000 });
+    await db.depots.add(existant);
+    monter(<Hote id={existant.id} />);
+    const banque = await screen.findByLabelText('Banque');
+    // Pendant l'édition, un autre onglet modifie le dépôt (version + 1).
+    await modifierDepot(existant.id, { commentaire: 'Modifié ailleurs' });
+    await waitFor(async () => expect((await db.depots.get(existant.id))?.version).toBe(existant.version + 1));
+    await user.clear(banque);
+    await user.type(banque, 'Banque B');
+    await user.click(screen.getByRole('button', { name: 'Enregistrer les modifications' }));
+    expect(await screen.findByText(/modifié entre-temps/i)).toBeInTheDocument();
+    const enBase = await db.depots.get(existant.id);
+    expect(enBase?.banque).toBe('Banque A');
+    expect(enBase?.commentaire).toBe('Modifié ailleurs');
+  });
+});
+
+describe('FormulaireDepot — dépôt antérieur à une clôture (D-19)', () => {
+  it('demande confirmation en nommant la journée clôturée suivante', async () => {
+    const { cloturerJournee } = await import('@/donnees/journees');
+    const { decalerJour, formaterJour } = await import('@/domaine/dates');
+    const hier = decalerJour(aujourdhui(), -1);
+    await cloturerJournee(hier);
+    const user = userEvent.setup();
+    monter(<FormulaireDepot jour={decalerJour(aujourdhui(), -2)} />);
+    await user.type(screen.getByRole('textbox', { name: /Montant déposé/ }), '50');
+    await user.click(screen.getByRole('button', { name: 'Enregistrer le dépôt' }));
+    const dialogue = await screen.findByRole('dialog', { name: /antérieure à une clôture/i });
+    expect(dialogue).toHaveTextContent(formaterJour(hier));
+    await user.click(within(dialogue).getByRole('button', { name: 'Annuler' }));
+    expect(await db.depots.count()).toBe(0);
+  });
+});
+
 describe('FormulaireDepot — justificatif', () => {
   it('refuse un fichier de plus de 10 Mo et n’affiche pas d’aperçu', async () => {
     const user = userEvent.setup();
@@ -124,8 +171,36 @@ describe('FormulaireDepot — justificatif', () => {
   it('propose la prise de photo avec la caméra arrière sur mobile', () => {
     monter(<FormulaireDepot />);
     const champ = screen.getByLabelText('Prendre une photo du justificatif');
-    expect(champ).toHaveAttribute('accept', 'image/*');
+    expect(champ).toHaveAttribute('accept', 'image/jpeg,image/png,image/webp,image/heic,image/heif');
     expect(champ).toHaveAttribute('capture', 'environment');
+  });
+
+  it('n’accepte que JPEG, PNG, WebP, HEIC/HEIF et PDF : un SVG est refusé (#17)', async () => {
+    const user = userEvent.setup({ applyAccept: false });
+    monter(<FormulaireDepot />);
+    const champ = screen.getByLabelText('Choisir un justificatif (photo ou PDF)');
+    expect(champ).toHaveAttribute('accept', 'image/jpeg,image/png,image/webp,image/heic,image/heif,application/pdf');
+    await user.upload(champ, new File(['<svg/>'], 'bordereau.svg', { type: 'image/svg+xml' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/JPEG, PNG, WebP, HEIC.*PDF/);
+    expect(screen.queryByText('bordereau.svg')).not.toBeInTheDocument();
+  });
+
+  it('un justificatif d’un type hors liste (données anciennes) n’est jamais ouvert : téléchargement forcé (#17)', async () => {
+    const creer = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => 'blob:faux');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    try {
+      await db.piecesJointes.add({ id: 'pj-svg', nom: 'piege.svg', typeMime: 'image/svg+xml', tailleOctets: 6, contenu: new Blob(['<svg/>'], { type: 'image/svg+xml' }), creeLe: '2026-11-30T10:00:00.000Z' });
+      monter(<PieceJointeVue pieceJointeId="pj-svg" />);
+      const telecharger = await screen.findByRole('link', { name: /Télécharger/ });
+      expect(telecharger).toHaveAttribute('download', 'piege.svg');
+      expect(screen.queryByRole('link', { name: /Ouvrir/ })).toBeNull();
+      expect(screen.queryByRole('img')).toBeNull();
+      // Le contenu est remis au navigateur comme un fichier binaire, jamais comme un SVG.
+      const blob = creer.mock.calls.at(-1)?.[0] as Blob;
+      expect(blob.type).toBe('application/octet-stream');
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });
 

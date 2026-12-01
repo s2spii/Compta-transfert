@@ -37,6 +37,17 @@ function verifier(code: CodeRegle, l: LigneATraiter, ctx = contexte()) {
   return validerLigne(l, ctx, [regle]);
 }
 
+describe('type_signe_incoherent (suite revue import)', () => {
+  it('avertit quand le type de la colonne contredit le signe du montant', () => {
+    const l = ligne({ convertie: { type: 'RECEPTION', montantCentimes: 5_000 }, avertissements: { type: 'Type « Send » (envoi) mais montant négatif : importé comme réception' } });
+    const [p] = verifier('type_signe_incoherent', l);
+    expect(p).toMatchObject({ niveau: 'avertissement', champ: 'type' });
+    expect(p?.message).toMatch(/« Send »/);
+    expect(p?.correction?.modifications).toEqual({ type: 'ENVOI' });
+    expect(verifier('type_signe_incoherent', ligne())).toEqual([]);
+  });
+});
+
 describe('registre des règles', () => {
   it('chaque règle a un code unique, un libellé et un niveau', () => {
     expect(new Set(REGLES.map((r) => r.code)).size).toBe(REGLES.length);

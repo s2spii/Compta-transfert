@@ -2,6 +2,10 @@
  * Récapitulatif d'une journée par opérateur (+ total) : ouverture, envois, réceptions, dépôts,
  * clôture calculée, balance constatée (saisie) et écart. Une carte par opérateur : lisible sur
  * mobile comme sur PC.
+ *
+ * Revue #15 : le récapitulatif s'additionne toujours — la part des frais intégrée à la balance
+ * (D-05.5) a sa ligne, et les dépôts sans effet sur la balance (D-05.6) sont signalés comme tels.
+ * Revue #13 : une saisie illisible bloque l'enregistrement (elle n'efface jamais une constatée).
  */
 import { useState, type ReactNode } from 'react';
 import type { RecapJournee, RecapOperateurJournee } from '@/domaine/calculs/journee';
@@ -39,7 +43,8 @@ function Mouvements({ nombre, totalCentimes, singulier }: { nombre: number; tota
   );
 }
 
-function CorpsRecap({ r }: { r: RecapOperateurJournee }) {
+function CorpsRecap({ r, depotsReduisentBalance }: { r: RecapOperateurJournee; depotsReduisentBalance: boolean }) {
+  const partFrais = r.envois.impactBalanceCentimes - r.envois.totalCentimes;
   return (
     <>
       <Ligne libelle="Balance d’ouverture">
@@ -48,10 +53,15 @@ function CorpsRecap({ r }: { r: RecapOperateurJournee }) {
       <Ligne libelle="Envois">
         <Mouvements nombre={r.envois.nombre} totalCentimes={r.envois.totalCentimes} singulier="envoi" />
       </Ligne>
+      {partFrais !== 0 ? (
+        <Ligne libelle="Part des frais intégrée">
+          <MontantAffiche centimes={partFrais} />
+        </Ligne>
+      ) : null}
       <Ligne libelle="Réceptions / retraits">
         <Mouvements nombre={r.receptions.nombre} totalCentimes={r.receptions.totalCentimes} singulier="réception" />
       </Ligne>
-      <Ligne libelle="Dépôts en banque">
+      <Ligne libelle={depotsReduisentBalance ? 'Dépôts en banque' : 'Dépôts en banque (sans effet sur la balance)'}>
         <Mouvements nombre={r.depots.nombre} totalCentimes={r.depots.totalCentimes} singulier="dépôt" />
       </Ligne>
       <Ligne libelle="Clôture calculée" fort>
@@ -71,8 +81,10 @@ export interface PropsRecapOperateurs {
 export function RecapOperateurs({ recap, toleranceCentimes, modifiable }: PropsRecapOperateurs) {
   const toast = useToast();
   const [saisies, setSaisies] = useState<Saisies>({});
+  const [invalides, setInvalides] = useState<ReadonlySet<Operateur>>(new Set());
   const [enCours, setEnCours] = useState(false);
   const modifie = OPERATEURS.some((op) => saisies[op] !== undefined);
+  const operateursInvalides = OPERATEURS_ORDONNES.filter((op) => invalides.has(op));
 
   const constatee = (op: Operateur): number | null => (saisies[op] !== undefined ? saisies[op] : recap.parOperateur[op].constateeCentimes);
 
@@ -92,6 +104,7 @@ export function RecapOperateurs({ recap, toleranceCentimes, modifiable }: PropsR
   );
 
   async function enregistrer() {
+    if (operateursInvalides.length > 0) return;
     setEnCours(true);
     try {
       await saisirConstatee(recap.jour, saisies);
@@ -113,7 +126,7 @@ export function RecapOperateurs({ recap, toleranceCentimes, modifiable }: PropsR
         {OPERATEURS_ORDONNES.map((op) => (
           <Carte key={op} as="article" niveauTitre={3} titre={<BadgeOperateur operateur={op} format="long" />} registre>
             <dl className="flex flex-col gap-2" aria-label={`Récapitulatif ${LIBELLES_OPERATEUR[op]}`}>
-              <CorpsRecap r={recap.parOperateur[op]} />
+              <CorpsRecap r={recap.parOperateur[op]} depotsReduisentBalance={recap.depotsReduisentBalance} />
               <Ligne libelle="Balance constatée">
                 {modifiable ? (
                   <span className="block min-w-44">
@@ -122,7 +135,15 @@ export function RecapOperateurs({ recap, toleranceCentimes, modifiable }: PropsR
                       className="[&>label]:sr-only"
                       autoriserNegatif
                       valeurCentimes={constatee(op)}
-                      onChange={(c) => setSaisies((s) => ({ ...s, [op]: c }))}
+                      onChange={(c, { invalide }) => {
+                        setSaisies((s) => ({ ...s, [op]: c }));
+                        setInvalides((avant) => {
+                          const suivant = new Set(avant);
+                          if (invalide) suivant.add(op);
+                          else suivant.delete(op);
+                          return suivant;
+                        });
+                      }}
                     />
                   </span>
                 ) : evaluations[op].ecartCentimes === null ? (
@@ -141,7 +162,7 @@ export function RecapOperateurs({ recap, toleranceCentimes, modifiable }: PropsR
         ))}
         <Carte as="article" niveauTitre={3} titre="Total" registre>
           <dl className="flex flex-col gap-2" aria-label="Récapitulatif global">
-            <CorpsRecap r={recap.global} />
+            <CorpsRecap r={recap.global} depotsReduisentBalance={recap.depotsReduisentBalance} />
             <Ligne libelle="Balance constatée">
               {constateeGlobale === null ? <span className="text-encre-douce">Non saisie (3 opérateurs requis)</span> : <MontantAffiche centimes={constateeGlobale} />}
             </Ligne>
@@ -155,11 +176,24 @@ export function RecapOperateurs({ recap, toleranceCentimes, modifiable }: PropsR
       </div>
       {modifiable ? (
         <div className="flex flex-wrap items-center gap-3">
-          <Bouton variante="principal" disabled={!modifie} chargement={enCours} onClick={() => void enregistrer()}>
+          {operateursInvalides.length > 0 ? (
+            <p role="alert" className="basis-full font-semibold text-critique">
+              Montant illisible pour {operateursInvalides.map((op) => LIBELLES_OPERATEUR[op]).join(', ')} : corrigez-le (par exemple « 1 234,56 »), ou videz le
+              champ pour retirer la balance constatée.
+            </p>
+          ) : null}
+          <Bouton variante="principal" disabled={!modifie || operateursInvalides.length > 0} chargement={enCours} onClick={() => void enregistrer()}>
             Enregistrer les balances constatées
           </Bouton>
           {modifie ? (
-            <Bouton variante="discret" onClick={() => setSaisies({})} disabled={enCours}>
+            <Bouton
+              variante="discret"
+              onClick={() => {
+                setSaisies({});
+                setInvalides(new Set());
+              }}
+              disabled={enCours}
+            >
               Annuler la saisie
             </Bouton>
           ) : null}

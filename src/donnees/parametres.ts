@@ -13,8 +13,8 @@ export type ModificationsParametres = Partial<Omit<Parametres, 'cle' | 'modifieL
 export interface OptionsParametres {
   /** Action d'audit (défaut `parametres`) : `verrouillage`, `sauvegarde`… */
   action?: ActionAudit;
-  /** Résumé d'audit personnalisé. */
-  resume?: string;
+  /** Résumé d'audit personnalisé (fonction : calculé d'après les paramètres écrits). */
+  resume?: string | ((apres: Parametres) => string);
 }
 
 /** Lit les paramètres (complétés par les valeurs par défaut D-06 si absents ou partiels). */
@@ -27,30 +27,36 @@ export function parametresPourAudit(p: Parametres): unknown {
   return { ...p, verrouillage: { ...p.verrouillage, pin: p.verrouillage.pin ? '[défini]' : null } };
 }
 
-/** Met à jour tout ou partie des paramètres (validation Zod, audit, outbox). */
+/**
+ * Met à jour tout ou partie des paramètres (validation Zod, audit, outbox). `modifications` peut
+ * être une fonction des paramètres ACTUELS, relus dans la même transaction (lecture + écriture
+ * atomiques, revue #16 : compteur d'échecs du PIN, jamais de réécriture d'une valeur périmée).
+ */
 export async function mettreAJourParametres(
-  modifications: ModificationsParametres,
+  modifications: ModificationsParametres | ((actuels: Parametres) => ModificationsParametres),
   options: OptionsParametres = {},
 ): Promise<Parametres> {
   return db.transaction('rw', TABLES_TRACE(), async () => {
     const ctx = await contexteEcriture();
     const avant = ctx.parametres;
+    const modifs = typeof modifications === 'function' ? modifications(avant) : modifications;
     const apres = validerOuLever(schemaParametres, {
       ...avant,
-      ...modifications,
+      ...modifs,
       cle: 'parametres',
       modifieLe: ctx.maintenant,
       version: avant.version + 1,
     });
     await db.parametres.put(apres);
-    const champs = Object.keys(modifications).join(', ');
+    const champs = Object.keys(modifs).join(', ');
     await ecrireAudit(
       { poste: apres.nomPoste, maintenant: ctx.maintenant },
       {
         action: options.action ?? 'parametres',
         entite: 'parametres',
         entiteId: 'parametres',
-        resume: options.resume ?? `Modification des paramètres (${champs || 'aucun champ'})`,
+        resume:
+          typeof options.resume === 'function' ? options.resume(apres) : (options.resume ?? `Modification des paramètres (${champs || 'aucun champ'})`),
         avant: parametresPourAudit(avant),
         apres: parametresPourAudit(apres),
       },

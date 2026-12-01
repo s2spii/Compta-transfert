@@ -10,6 +10,7 @@ import { pluriel } from '@/domaine/texte';
 import type { Depot, Operation } from '@/domaine/types';
 import { ErreurJourneeCloturee, messageErreur } from '@/donnees/erreurs';
 import { purgerDepot, purgerDepots, restaurerDepot } from '@/donnees/depots';
+import { useConfirmationEcritureAnterieure } from '../Journee/ConfirmationAnterieure';
 import { useCorbeille } from '@/donnees/hooks';
 import { purgerOperation, purgerOperations, restaurerOperation } from '@/donnees/operations';
 import { BadgeOperateur } from '@/ui/Badge';
@@ -40,9 +41,12 @@ export default function PageCorbeille() {
   const corbeille = useCorbeille();
   const toast = useToast();
   const [cible, setCible] = useState<Cible>(null);
+  // D-19 : restaurer un élément qui compte, daté d'avant une clôture, change l'ouverture des journées clôturées suivantes.
+  const confirmationAnterieure = useConfirmationEcritureAnterieure();
 
-  async function restaurer(genre: 'operation' | 'depot', id: string) {
+  async function restaurer(genre: 'operation' | 'depot', id: string, jour: string, compte: boolean) {
     try {
+      if (compte && !(await confirmationAnterieure.confirmer([jour]))) return;
       if (genre === 'operation') await restaurerOperation(id);
       else await restaurerDepot(id);
       toast.succes(genre === 'operation' ? 'Opération restaurée' : 'Dépôt restauré');
@@ -64,7 +68,7 @@ export default function PageCorbeille() {
       alignement: 'droite',
       rendu: (o) => (
         <span className="flex flex-wrap justify-end gap-1">
-          <Bouton variante="discret" onClick={() => void restaurer('operation', o.id)} aria-label={`Restaurer l’opération du ${formaterDateHeure(o.dateHeure)}`}>
+          <Bouton variante="discret" onClick={() => void restaurer('operation', o.id, o.jour, o.statut === 'validee')} aria-label={`Restaurer l’opération du ${formaterDateHeure(o.dateHeure)}`}>
             Restaurer
           </Bouton>
           <Bouton variante="discret" onClick={() => setCible({ genre: 'operation', element: o })} aria-label={`Supprimer définitivement l’opération du ${formaterDateHeure(o.dateHeure)}`}>
@@ -96,7 +100,7 @@ export default function PageCorbeille() {
       alignement: 'droite',
       rendu: (d) => (
         <span className="flex flex-wrap justify-end gap-1">
-          <Bouton variante="discret" onClick={() => void restaurer('depot', d.id)} aria-label={`Restaurer le dépôt du ${formaterDateHeure(d.dateHeure)}`}>
+          <Bouton variante="discret" onClick={() => void restaurer('depot', d.id, d.jour, d.statut === 'valide')} aria-label={`Restaurer le dépôt du ${formaterDateHeure(d.dateHeure)}`}>
             Restaurer
           </Bouton>
           <Bouton variante="discret" onClick={() => setCible({ genre: 'depot', element: d })} aria-label={`Supprimer définitivement le dépôt du ${formaterDateHeure(d.dateHeure)}`}>
@@ -191,6 +195,7 @@ export default function PageCorbeille() {
         libelleConfirmer="Supprimer définitivement"
         onConfirmer={purger}
       />
+      {confirmationAnterieure.dialogue}
     </>
   );
 }

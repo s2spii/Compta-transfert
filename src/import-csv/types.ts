@@ -70,6 +70,8 @@ export interface LigneATraiter {
   convertie: LigneConvertie;
   /** Messages d'échec de conversion, par champ converti. */
   erreurs: Partial<Record<ChampConverti, string>>;
+  /** Conversions réussies mais douteuses (ex. type contredit par le signe du montant). */
+  avertissements?: Partial<Record<ChampConverti, string>> | undefined;
 }
 
 /** Correction proposée pour un problème : un libellé, et si possible des modifications applicables. */

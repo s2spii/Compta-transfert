@@ -71,7 +71,10 @@ describe('dépôts', () => {
 
   it('refuse une pièce jointe trop lourde ou d’un type non autorisé', async () => {
     const html = new File(['<p>'], 'page.html', { type: 'text/html' });
-    await expect(creerDepot(saisie(), { pieceJointe: html })).rejects.toThrow(/images et les PDF/);
+    await expect(creerDepot(saisie(), { pieceJointe: html })).rejects.toThrow(/photos \(JPEG, PNG, WebP, HEIC\) et les PDF/);
+    // Revue #17 : un SVG (« image ») est refusé lui aussi.
+    const svg = new File(['<svg/>'], 'bordereau.svg', { type: 'image/svg+xml' });
+    await expect(creerDepot(saisie(), { pieceJointe: svg })).rejects.toThrow(/photos \(JPEG, PNG, WebP, HEIC\) et les PDF/);
     const lourd = new Blob([new Uint8Array(TAILLE_MAX_PIECE_JOINTE_OCTETS + 1)], { type: 'image/png' });
     await expect(ajouterPieceJointe(lourd, 'scan.png')).rejects.toThrow(/10 Mo/);
     expect(await db.depots.count()).toBe(0);

@@ -79,6 +79,58 @@ describe('Page Journée', () => {
     expect(await screen.findByText('Balances constatées enregistrées')).toBeInTheDocument();
   });
 
+  it('une saisie illisible ne supprime pas la balance constatée enregistrée (#13)', async () => {
+    const { saisirConstatee } = await import('@/donnees/journees');
+    await semer();
+    await saisirConstatee(JOUR, { WU: 5_000 });
+    afficher();
+    const champ = await screen.findByLabelText('Balance constatée Western Union');
+    await userEvent.clear(champ);
+    await userEvent.type(champ, '1 2');
+    await userEvent.tab();
+    const bouton = screen.getByRole('button', { name: 'Enregistrer les balances constatées' });
+    expect(bouton).toBeDisabled();
+    expect(screen.getAllByRole('alert').some((a) => /Montant illisible pour Western Union/.test(texte(a)))).toBe(true);
+    // Champ vidé : c'est une suppression volontaire, autorisée.
+    await userEvent.clear(champ);
+    expect(bouton).toBeEnabled();
+    await userEvent.type(champ, '-');
+    expect(bouton).toBeDisabled();
+    expect((await obtenirJournee(JOUR)).balancesConstatees.WU).toBe(5_000);
+  });
+
+  it('détaille la part des frais et les dépôts sans effet pour que le récapitulatif s’additionne (#15)', async () => {
+    const { mettreAJourParametres } = await import('@/donnees/parametres');
+    await mettreAJourParametres({ fraisDansBalance: { WU: 'frais', RIA: 'aucun', MG: 'aucun' }, depotsReduisentBalance: false });
+    await creerOperation({ dateHeure: HEURE('09:00'), operateur: 'WU', type: 'ENVOI', montantCentimes: 10_000, fraisCentimes: 450 });
+    await creerDepot({ dateHeure: HEURE('15:00'), montantCentimes: 2_000, repartition: [{ operateur: 'WU', montantCentimes: 2_000 }] });
+    afficher();
+    const wu = await screen.findByLabelText('Récapitulatif Western Union');
+    expect(texte(wu)).toContain('Part des frais intégrée');
+    expect(texte(wu)).toContain(formaterMontant(450));
+    expect(texte(wu)).toContain('sans effet sur la balance');
+    expect(texte(wu)).toContain(formaterMontant(10_450));
+  });
+
+  it('journée clôturée : montants figés et écart depuis la clôture après une écriture antérieure (#8)', async () => {
+    const { cloturerJournee, rouvrirJournee } = await import('@/donnees/journees');
+    const { saisirConstatee } = await import('@/donnees/journees');
+    await semer();
+    await saisirConstatee(JOUR, { WU: 5_000, RIA: 0, MG: 5_000 });
+    await cloturerJournee(JOUR);
+    // La veille, rouverte au besoin, reçoit +100 € WU.
+    await creerOperation({ dateHeure: '2026-11-19T10:00:00.000Z', operateur: 'WU', type: 'ENVOI', montantCentimes: 10_000 });
+    await cloturerJournee('2026-11-19');
+    await rouvrirJournee('2026-11-19', 'Vérification de la veille');
+    afficher();
+    const wu = await screen.findByLabelText('Récapitulatif Western Union');
+    expect(texte(wu)).toContain(formaterMontant(5_000));
+    expect(texte(wu)).not.toContain('Écart à vérifier');
+    const ecart = screen.getByRole('note', { name: 'Écart depuis la clôture' });
+    expect(texte(ecart)).toContain(formaterMontant(10_000, 'EUR', { signe: 'toujours' }));
+    expect(texte(ecart)).toMatch(/montants figés à la clôture/i);
+  });
+
   it('évalue les niveaux d’écart selon la tolérance', () => {
     expect(evaluerEcart(null, 100, 100)).toEqual({ ecartCentimes: null, niveau: null });
     expect(evaluerEcart(100, 100, 100).niveau).toBe('aucun');

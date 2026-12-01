@@ -4,6 +4,7 @@
  * Verrou (D-05) : une journée clôturée est en lecture seule. `verifierJoursModifiables()` est
  * appelée par les repositories d'opérations et de dépôts DANS leur transaction.
  */
+import { figerCloture } from '@/domaine/calculs/journee';
 import { aujourdhui, formaterJour, type Jour, type Periode } from '@/domaine/dates';
 import { formaterMontant } from '@/domaine/montants';
 import { LIBELLES_OPERATEUR } from '@/domaine/operateurs';
@@ -36,6 +37,15 @@ export async function listerJournees(periode?: Partial<Periode>): Promise<Journe
     .where('jour')
     .between(periode?.debut ?? '', periode?.fin ?? '￿', true, true)
     .toArray();
+}
+
+/**
+ * Journées clôturées postérieures à `jour` (triées) : celles dont l'ouverture changerait si une
+ * opération ou un dépôt daté de `jour` était créé ou modifié (D-19, confirmation dans l'interface).
+ */
+export async function joursCloturesApres(jour: Jour): Promise<Jour[]> {
+  const journees = await db.journees.where('jour').above(jour).toArray();
+  return journees.filter((j) => j.statut === 'cloturee').map((j) => j.jour);
 }
 
 export async function estJourneeCloturee(jour: Jour): Promise<boolean> {
@@ -112,9 +122,14 @@ export async function saisirConstatee(
   });
 }
 
-/** Clôture une journée (passée ou du jour). Elle devient en lecture seule. */
+/**
+ * Clôture une journée (passée ou du jour). Elle devient en lecture seule et FIGE ses montants
+ * (D-19) : ouverture, totaux, clôture calculée par opérateur et globale, paramètres de calcul.
+ * L'historique jusqu'à ce jour est lu dans la même transaction (opérations et dépôts inclus) :
+ * aucune écriture concurrente ne peut s'intercaler entre le calcul et la clôture.
+ */
 export async function cloturerJournee(jour: Jour, commentaire?: string): Promise<Journee> {
-  return db.transaction('rw', [db.journees, ...TABLES_TRACE()], async () => {
+  return db.transaction('rw', [db.journees, db.operations, db.depots, ...TABLES_TRACE()], async () => {
     const ctx = await contexteEcriture();
     if (jour > aujourdhui(new Date(ctx.maintenant))) {
       throw new ErreurEtatInvalide('Impossible de clôturer une journée dans le futur.');
@@ -122,11 +137,16 @@ export async function cloturerJournee(jour: Jour, commentaire?: string): Promise
     const avant = (await db.journees.get(jour)) ?? journeeParDefaut(jour, ctx.maintenant);
     if (avant.statut === 'cloturee') throw new ErreurEtatInvalide(`La journée du ${formaterJour(jour)} est déjà clôturée.`);
     const texte = nettoyerTexte(commentaire);
+    const [operations, depots] = await Promise.all([
+      db.operations.where('jour').belowOrEqual(jour).toArray(),
+      db.depots.where('jour').belowOrEqual(jour).toArray(),
+    ]);
     const apres: Journee = {
       ...avant,
       statut: 'cloturee',
       clotureeLe: ctx.maintenant,
       clotureePar: ctx.poste,
+      figee: figerCloture(jour, operations, depots, ctx.parametres, ctx.maintenant),
       historique: [...avant.historique, evenement(ctx, 'cloture')],
       modifieLe: ctx.maintenant,
       version: avant.version + 1,
@@ -153,15 +173,18 @@ export async function rouvrirJournee(jour: Jour, justification: string): Promise
     if (avant?.statut !== 'cloturee') {
       throw new ErreurEtatInvalide(`La journée du ${formaterJour(jour)} n’est pas clôturée.`);
     }
+    // Les montants figés de la clôture annulée sont conservés dans l'événement de réouverture.
+    const reouverture: EvenementJournee = { ...evenement(ctx, 'reouverture', texte), ...(avant.figee ? { figeeAnterieure: avant.figee } : {}) };
     const apres: Journee = {
       ...avant,
       statut: 'ouverte',
-      historique: [...avant.historique, evenement(ctx, 'reouverture', texte)],
+      historique: [...avant.historique, reouverture],
       modifieLe: ctx.maintenant,
       version: avant.version + 1,
     };
     delete apres.clotureeLe;
     delete apres.clotureePar;
+    delete apres.figee;
     return ecrireJournee(ctx, avant, apres, 'reouverture', `Réouverture de la journée du ${formaterJour(jour)} : ${texte}`);
   });
 }

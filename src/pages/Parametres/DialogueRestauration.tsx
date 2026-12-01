@@ -18,7 +18,7 @@ import { useToast } from '@/ui/Toasts';
 
 export type EtapeRestauration =
   | { type: 'lecture'; nom: string }
-  | { type: 'motDePasse'; nom: string; enveloppe: EnveloppeChiffree }
+  | { type: 'motDePasse'; nom: string; enveloppe: EnveloppeChiffree; empreinteFichier: string }
   | { type: 'apercu'; nom: string; sauvegarde: SauvegardeValidee; actuels: CompteursSauvegarde }
   | { type: 'erreur'; nom: string; message: string };
 
@@ -28,7 +28,7 @@ const TABLES_APERCU = TABLES_SAUVEGARDEES.filter((t) => t !== 'outbox' && t !== 
 export async function preparerRestauration(fichier: File): Promise<EtapeRestauration> {
   try {
     const lu = await lireFichierSauvegarde(fichier);
-    if (lu.chiffre) return { type: 'motDePasse', nom: fichier.name, enveloppe: lu.enveloppe };
+    if (lu.chiffre) return { type: 'motDePasse', nom: fichier.name, enveloppe: lu.enveloppe, empreinteFichier: lu.empreinteFichier };
     return { type: 'apercu', nom: fichier.name, sauvegarde: lu.sauvegarde, actuels: await compterDonneesActuelles() };
   } catch (erreur) {
     return { type: 'erreur', nom: fichier.name, message: messageErreur(erreur) };
@@ -49,7 +49,7 @@ function EtapeMotDePasse({ etape, onSuivant }: { etape: Extract<EtapeRestauratio
     setChargement(true);
     setErreur(undefined);
     try {
-      const sauvegarde = await dechiffrerFichierSauvegarde(etape.enveloppe, motDePasse);
+      const sauvegarde = await dechiffrerFichierSauvegarde(etape.enveloppe, motDePasse, etape.empreinteFichier);
       onSuivant({ type: 'apercu', nom: etape.nom, sauvegarde, actuels: await compterDonneesActuelles() });
     } catch (err) {
       setErreur(messageErreur(err));
@@ -157,7 +157,8 @@ function EtapeApercu({
         <IconeAlerte className="mt-0.5 shrink-0" />
         <p className="font-semibold">
           Toutes les données actuelles de cet appareil seront remplacées par celles de la sauvegarde. Une copie des données actuelles est
-          conservée dans les instantanés locaux, pour pouvoir revenir en arrière.
+          conservée dans les instantanés locaux, pour pouvoir revenir en arrière. Le journal d’audit de cet appareil est conservé : celui
+          de la sauvegarde y est ajouté.
         </p>
       </div>
       <CaseACocher libelle="J’ai compris : remplacer les données actuelles" coche={compris} onChange={setCompris} />

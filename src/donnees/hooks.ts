@@ -40,6 +40,7 @@ import type {
 } from '@/domaine/types';
 import { listerAudit, type FiltresAudit } from './audit';
 import { depotsPourCalcul, journeesPourCalcul, lotsPourCalcul, operationsPourCalcul } from './cacheCalcul';
+import type { CompteDemo } from './demo';
 import { db } from './db';
 import { listerDepots, type FiltresDepots } from './depots';
 import { listerLots } from './importLots';
@@ -219,4 +220,26 @@ export function useProfilsImport(): ProfilImport[] | undefined {
 /** Nombre total d'opérations (y compris corbeille) : sert à proposer la démo sur base vide. */
 export function useNombreOperations(): number | undefined {
   return useLiveQuery(() => db.operations.count(), []);
+}
+
+export interface EtatDemo {
+  /** Aucune opération, aucun dépôt, aucune journée, aucun lot : la démonstration peut être chargée. */
+  baseVide: boolean;
+  /** Enregistrements marqués `demo` (D-19), corbeille comprise. */
+  demo: CompteDemo;
+}
+
+/** État des données de démonstration (revue #14), à partir des données de calcul partagées. */
+export function useEtatDemo(): EtatDemo | undefined {
+  return useLiveQuery(async () => {
+    const [operations, depots, journees, lots] = await Promise.all([operationsPourCalcul(), depotsPourCalcul(), journeesPourCalcul(), lotsPourCalcul()]);
+    return {
+      baseVide: operations.length + depots.length + journees.length + lots.length === 0,
+      demo: {
+        operations: operations.filter((o) => o.demo === true).length,
+        depots: depots.filter((d) => d.demo === true).length,
+        journees: journees.filter((j) => j.demo === true).length,
+      },
+    };
+  }, []);
 }

@@ -8,6 +8,8 @@
 import { z } from 'zod';
 import { db } from '@/donnees/db';
 import { ErreurValidation, type ProblemeValidation } from '@/donnees/erreurs';
+import { jourLocal, normaliserDateHeure } from '@/domaine/dates';
+import { empreinteOperation, referenceDoublon } from '@/domaine/doublons';
 import { fusionnerParametres } from '@/domaine/parametres';
 import {
   messagesErreurZod,
@@ -21,10 +23,11 @@ import {
   schemaPieceJointe,
   schemaProfilImport,
 } from '@/domaine/schemas';
-import type { Parametres, PieceJointe } from '@/domaine/types';
+import type { Depot, Operation, Parametres, PieceJointe } from '@/domaine/types';
 import { depuisBase64 } from '@/securite/base64';
 import { dechiffrer, estEnveloppeChiffree, lireEnveloppe, type EnveloppeChiffree } from '@/securite/chiffrement';
 import {
+  empreinteSha256,
   FICHIER_DONNEES_ZIP,
   FORMAT_SAUVEGARDE,
   LIBELLES_TABLES,
@@ -37,7 +40,9 @@ import {
   type TableSauvegardee,
 } from './format';
 
-export type FichierSauvegarde = { chiffre: true; enveloppe: EnveloppeChiffree } | { chiffre: false; sauvegarde: SauvegardeValidee };
+export type FichierSauvegarde =
+  | { chiffre: true; enveloppe: EnveloppeChiffree; /** SHA-256 du fichier chiffré (à transmettre au déchiffrement). */ empreinteFichier: string }
+  | { chiffre: false; sauvegarde: SauvegardeValidee };
 
 /** Nombre maximal de problèmes détaillés dans le message d'erreur. */
 const PROBLEMES_AFFICHES = 6;
@@ -85,6 +90,29 @@ const CLES: Record<TableSauvegardee, string> = {
 };
 
 type LecteurFichier = (chemin: string) => Promise<Uint8Array<ArrayBuffer> | null>;
+
+/**
+ * Revue #10 : champs dérivés d'une opération ou d'un dépôt restauré.
+ * - `dateHeure` est normalisée en ISO UTC (un décalage `-05:00` fausserait le tri et les index) ;
+ * - `jour` doit être le jour local de cette date : sinon le fichier a été altéré (ou produit dans
+ *   un autre fuseau horaire) et l'enregistrement tomberait dans une autre journée → refus ;
+ * - `refNormalisee` et `empreinte` (opérations) sont recalculées (index de doublons).
+ * Renvoie un message d'erreur, ou `null` si l'enregistrement est cohérent.
+ */
+function normaliserDerives(element: Operation | Depot, operation: boolean): string | null {
+  const dateHeure = normaliserDateHeure(element.dateHeure);
+  const jour = jourLocal(dateHeure);
+  if (jour !== element.jour) {
+    return `le jour ${element.jour} ne correspond pas à la date ${element.dateHeure} (jour ${jour}) : fichier altéré ou produit dans un autre fuseau horaire.`;
+  }
+  element.dateHeure = dateHeure;
+  if (operation) {
+    const op = element as Operation;
+    op.refNormalisee = referenceDoublon(op);
+    op.empreinte = empreinteOperation(op);
+  }
+  return null;
+}
 
 function estObjet(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -233,7 +261,10 @@ export async function validerSauvegarde(brut: unknown, lireFichier?: LecteurFich
       const valides: unknown[] = [];
       for (const [i, element] of (liste as unknown[]).entries()) {
         const resultat = schema.safeParse(element);
-        if (resultat.success) valides.push(resultat.data);
+        const incoherence =
+          resultat.success && (t === 'operations' || t === 'depots') ? normaliserDerives(resultat.data as Operation | Depot, t === 'operations') : null;
+        if (incoherence !== null) problemes.push({ chemin: t, message: `${LIBELLES_TABLES[t]}, enregistrement n° ${i + 1} : ${incoherence}` });
+        else if (resultat.success) valides.push(resultat.data);
         else {
           for (const message of messagesErreurZod(resultat.error).slice(0, 2)) {
             problemes.push({ chemin: t, message: `${LIBELLES_TABLES[t]}, enregistrement n° ${i + 1} : ${message}` });
@@ -297,18 +328,26 @@ export async function lireFichierSauvegarde(fichier: Blob): Promise<FichierSauve
     );
   }
   const octets = new Uint8Array(await fichier.arrayBuffer());
-  if (estZip(octets)) return { chiffre: false, sauvegarde: await lireZip(octets) };
+  const empreinteFichier = await empreinteSha256(octets);
+  if (estZip(octets)) return { chiffre: false, sauvegarde: { ...(await lireZip(octets)), empreinteFichier } };
   const brut = analyserJson(octets);
-  if (estEnveloppeChiffree(brut)) return { chiffre: true, enveloppe: lireEnveloppe(brut) };
-  return { chiffre: false, sauvegarde: await validerSauvegarde(brut) };
+  if (estEnveloppeChiffree(brut)) return { chiffre: true, enveloppe: lireEnveloppe(brut), empreinteFichier };
+  return { chiffre: false, sauvegarde: { ...(await validerSauvegarde(brut)), empreinteFichier } };
 }
 
-/** Déchiffre puis valide une sauvegarde chiffrée. Lève `ErreurDechiffrement` si le mot de passe est faux. */
-export async function dechiffrerFichierSauvegarde(enveloppe: EnveloppeChiffree, motDePasse: string): Promise<SauvegardeValidee> {
+/**
+ * Déchiffre puis valide une sauvegarde chiffrée. Lève `ErreurDechiffrement` si le mot de passe est
+ * faux. `empreinteFichier` : SHA-256 du fichier chiffré (fourni par `lireFichierSauvegarde`).
+ */
+export async function dechiffrerFichierSauvegarde(
+  enveloppe: EnveloppeChiffree,
+  motDePasse: string,
+  empreinteFichier?: string,
+): Promise<SauvegardeValidee> {
   const octets = await dechiffrer(enveloppe, motDePasse);
   if (enveloppe.contenu === 'zip') {
     if (!estZip(octets)) throw new ErreurValidation('Contenu déchiffré invalide : archive ZIP attendue.');
-    return lireZip(octets);
+    return { ...(await lireZip(octets)), empreinteFichier };
   }
-  return validerSauvegarde(analyserJson(octets));
+  return { ...(await validerSauvegarde(analyserJson(octets))), empreinteFichier };
 }

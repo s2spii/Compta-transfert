@@ -2,10 +2,16 @@
  * Justificatif de dépôt : champ de choix (photo ou PDF) et affichage (aperçu, ouvrir, télécharger).
  * Les PDF ne sont jamais affichés dans une iframe (interdite par la CSP) : ouverture dans un nouvel
  * onglet via une URL `blob:`, ou téléchargement.
+ *
+ * Revue #17 : seuls les types de la liste blanche s'ouvrent (URL `blob:` retypée avec le type
+ * vérifié) ; un justificatif d'un autre type (données antérieures) n'est proposé qu'en
+ * téléchargement, comme fichier binaire — un SVG ouvert depuis `blob:` s'exécuterait dans
+ * l'origine de l'application.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { estTypeMimeAutorise, TYPES_MIME_APERCU } from '@/domaine/schemas';
 import { usePieceJointe } from '@/donnees/hooks';
-import { TYPES_PIECE_JOINTE_ACCEPTES } from '@/donnees/piecesJointes';
+import { TYPES_PHOTO_ACCEPTES, TYPES_PIECE_JOINTE_ACCEPTES } from '@/donnees/piecesJointes';
 import { Bouton } from '@/ui/Bouton';
 import { Squelette } from '@/ui/Etats';
 import { IconeTelecharger } from '@/ui/icones';
@@ -27,7 +33,8 @@ export function useUrlObjet(blob: Blob | null | undefined): string | null {
   return blob && etat?.blob === blob ? etat.url : null;
 }
 
-const estImage = (type: string) => type.startsWith('image/');
+/** Images que le navigateur sait afficher en aperçu (pas HEIC/HEIF, ni aucun type hors liste). */
+const estImage = (type: string) => (TYPES_MIME_APERCU as readonly string[]).includes(type);
 
 // ─── Champ de saisie ────────────────────────────────────────────────────────
 
@@ -103,7 +110,7 @@ export function ChampPieceJointe({ fichier, onChange, existant, retire = false, 
       <input
         ref={refPhoto}
         type="file"
-        accept="image/*"
+        accept={TYPES_PHOTO_ACCEPTES}
         capture="environment"
         className="sr-only"
         tabIndex={-1}
@@ -136,26 +143,39 @@ export function ChampPieceJointe({ fichier, onChange, existant, retire = false, 
 
 export function PieceJointeVue({ pieceJointeId }: { pieceJointeId: string }) {
   const pj = usePieceJointe(pieceJointeId);
-  const url = useUrlObjet(pj?.contenu);
+  const autorise = pj ? estTypeMimeAutorise(pj.typeMime) : false;
+  // Blob retypé : le type affiché par le navigateur est celui VÉRIFIÉ (jamais celui du Blob stocké).
+  const contenu = useMemo(
+    () => (pj ? new Blob([pj.contenu], { type: autorise ? pj.typeMime : 'application/octet-stream' }) : undefined),
+    [pj, autorise],
+  );
+  const url = useUrlObjet(contenu);
   if (pj === undefined) return <Squelette lignes={2} libelle="Chargement du justificatif…" />;
   if (pj === null) return <p className="text-encre-douce">Le justificatif n’est plus disponible.</p>;
-  const image = estImage(pj.typeMime);
+  const image = autorise && estImage(pj.typeMime);
   return (
     <div className="flex flex-col gap-3">
       <p>
         <span className="font-semibold">{pj.nom}</span> <span className="chiffres text-encre-douce">({formaterTaille(pj.tailleOctets)})</span>
       </p>
       {image && url ? <img src={url} alt={`Justificatif : ${pj.nom}`} className="max-h-96 w-full max-w-xl rounded-champ border border-trait object-contain" /> : null}
+      {!autorise ? (
+        <p className="text-attention" role="note">
+          Type de fichier non pris en charge ({pj.typeMime || 'inconnu'}) : il ne peut pas être ouvert ici, seulement téléchargé.
+        </p>
+      ) : null}
       {url ? (
         <div className="flex flex-wrap gap-2">
-          <a
-            href={url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex min-h-11 items-center rounded-bouton border border-trait-fort bg-surface px-4 font-semibold text-bic hover:bg-surface-2"
-          >
-            Ouvrir dans un nouvel onglet
-          </a>
+          {autorise ? (
+            <a
+              href={url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-11 items-center rounded-bouton border border-trait-fort bg-surface px-4 font-semibold text-bic hover:bg-surface-2"
+            >
+              Ouvrir dans un nouvel onglet
+            </a>
+          ) : null}
           <a
             href={url}
             download={pj.nom}

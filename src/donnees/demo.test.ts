@@ -78,3 +78,66 @@ describe('chargerDonneesDemo', () => {
     await expect(chargerDonneesDemo({ maintenant })).rejects.toBeInstanceOf(ErreurDonneesExistantes);
   });
 });
+
+describe('données de démonstration séparées des vraies (revue #14)', () => {
+  const maintenant = new Date('2026-12-01T15:00:00.000Z');
+
+  it('refuse une base qui contient un dépôt, une journée ou un lot, même sans opération', async () => {
+    const { creerDepot } = await import('./depots');
+    await creerDepot({ dateHeure: '2026-11-20T10:00:00.000Z', montantCentimes: 1_000, repartition: [{ operateur: 'WU', montantCentimes: 1_000 }] });
+    await expect(chargerDonneesDemo({ maintenant })).rejects.toBeInstanceOf(ErreurDonneesExistantes);
+
+    await viderBase();
+    const { saisirConstatee } = await import('./journees');
+    await saisirConstatee('2026-11-20', { WU: 123 });
+    await expect(chargerDonneesDemo({ maintenant })).rejects.toBeInstanceOf(ErreurDonneesExistantes);
+    // La journée réelle n'a pas été écrasée.
+    expect(await db.journees.get('2026-11-20')).toMatchObject({ balancesConstatees: { WU: 123 } });
+    expect(await db.operations.count()).toBe(0);
+  });
+
+  it('marque chaque enregistrement de démonstration et fige les journées clôturées', async () => {
+    await chargerDonneesDemo({ maintenant });
+    expect((await db.operations.toArray()).every((o) => o.demo === true)).toBe(true);
+    expect((await db.depots.toArray()).every((d) => d.demo === true)).toBe(true);
+    const journees = await db.journees.toArray();
+    expect(journees.every((j) => j.demo === true && j.figee !== undefined)).toBe(true);
+  });
+
+  it('retire uniquement les données de démonstration, journées clôturées comprises, avec une entrée d’audit', async () => {
+    const { compterDonneesDemo, retirerDonneesDemo } = await import('./demo');
+    const { creerOperation } = await import('./operations');
+    const resultat = await chargerDonneesDemo({ maintenant });
+    const reelle = await creerOperation({ dateHeure: '2026-12-01T14:00:00.000Z', operateur: 'MG', type: 'ENVOI', montantCentimes: 4_200 });
+    const auditAvant = await db.audit.count();
+    expect(await compterDonneesDemo()).toEqual({ operations: resultat.operations, depots: resultat.depots, journees: resultat.journeesCloturees });
+
+    const retrait = await retirerDonneesDemo();
+
+    expect(retrait).toMatchObject({ operations: resultat.operations, depots: resultat.depots, journees: resultat.journeesCloturees });
+    expect(await db.operations.toArray()).toEqual([reelle]);
+    expect(await db.depots.count()).toBe(0);
+    expect(await db.journees.count()).toBe(0);
+    expect(await compterDonneesDemo()).toEqual({ operations: 0, depots: 0, journees: 0 });
+    // Audit append-only : rien n'est effacé, une entrée de retrait est ajoutée.
+    expect(await db.audit.count()).toBe(auditAvant + 1);
+    expect((await db.audit.toArray()).at(-1)).toMatchObject({ action: 'purge', entite: 'systeme', resume: expect.stringMatching(/Retrait des données de démonstration/) as string });
+  });
+
+  it('conserve une journée de démonstration qui contient des données réelles (marque retirée)', async () => {
+    const { retirerDonneesDemo } = await import('./demo');
+    const { rouvrirJournee } = await import('./journees');
+    const { creerOperation } = await import('./operations');
+    await chargerDonneesDemo({ maintenant });
+    await rouvrirJournee('2026-11-25', 'Opération réelle oubliée');
+    const reelle = await creerOperation({ dateHeure: '2026-11-25T14:00:00.000Z', operateur: 'WU', type: 'ENVOI', montantCentimes: 4_200 });
+
+    const retrait = await retirerDonneesDemo();
+
+    expect(retrait.journeesConservees).toEqual(['2026-11-25']);
+    const journee = await db.journees.get('2026-11-25');
+    expect(journee).toBeDefined();
+    expect(journee?.demo).toBeUndefined();
+    expect(await db.operations.toArray()).toEqual([reelle]);
+  });
+});

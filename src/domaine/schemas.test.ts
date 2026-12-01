@@ -280,3 +280,22 @@ describe('fusionnerParametres : verrouillage et entrées non objet', () => {
     expect(fusionnerParametres({ fraisDansBalance: { WU: 'tout' } }).fraisDansBalance.WU).toBe('aucun');
   });
 });
+
+describe('bornes et liste blanche (revue #10, #17)', () => {
+  it('borne les montants à ± MONTANT_MAX_CENTIMES', async () => {
+    const { MONTANT_MAX_CENTIMES } = await import('./montants');
+    const { schemaCentimes, schemaCentimesPositifs, schemaCentimesPositifsOuNuls } = await import('./schemas');
+    expect(schemaCentimesPositifs.safeParse(MONTANT_MAX_CENTIMES).success).toBe(true);
+    expect(schemaCentimesPositifs.safeParse(MONTANT_MAX_CENTIMES + 1).success).toBe(false);
+    expect(schemaCentimesPositifs.safeParse(Number.MAX_SAFE_INTEGER).success).toBe(false);
+    expect(schemaCentimesPositifsOuNuls.safeParse(MONTANT_MAX_CENTIMES + 1).success).toBe(false);
+    expect(schemaCentimes.safeParse(-MONTANT_MAX_CENTIMES).success).toBe(true);
+    expect(schemaCentimes.safeParse(-MONTANT_MAX_CENTIMES - 1).success).toBe(false);
+  });
+
+  it('n’accepte comme justificatif que JPEG, PNG, WebP, HEIC/HEIF et PDF', async () => {
+    const { estTypeMimeAutorise } = await import('./schemas');
+    for (const t of ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'application/pdf']) expect(estTypeMimeAutorise(t)).toBe(true);
+    for (const t of ['image/svg+xml', 'text/html', 'image/gif', 'application/octet-stream', '']) expect(estTypeMimeAutorise(t)).toBe(false);
+  });
+});

@@ -33,7 +33,9 @@ test('un toast émis pendant un dialogue modal est au premier plan et annoncé d
   const dialogue = page.getByRole('dialog', { name: 'Exporter une sauvegarde' });
   await expect(dialogue).toBeVisible();
   // Échec simulé du téléchargement : l'erreur est signalée par un toast, dialogue toujours ouvert.
+  // (Sélecteur d'enregistrement retiré : c'est le téléchargement qui doit échouer.)
   await page.evaluate(() => {
+    delete (window as { showSaveFilePicker?: unknown }).showSaveFilePicker;
     URL.createObjectURL = () => {
       throw new Error('Échec simulé');
     };

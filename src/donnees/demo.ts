@@ -1,16 +1,24 @@
 /**
  * Données de démonstration : ~30 jours d'activité réaliste sur les trois opérateurs, des dépôts
  * réguliers, des journées clôturées (dont une avec un écart) et un doublon (même MTCN).
- * Générées de façon déterministe (graine fixe). Refusé si la base contient déjà des opérations.
+ * Générées de façon déterministe (graine fixe).
+ *
+ * Revue #14 (D-19) : chargement refusé si la base n'est pas TOTALEMENT vide (aucune opération,
+ * aucun dépôt, aucune journée, aucun lot d'import) ; chaque opération, dépôt et journée de
+ * démonstration porte la marque `demo: true` ; `retirerDonneesDemo()` les supprime définitivement
+ * (journées clôturées comprises) sans jamais toucher aux données réelles, avec une entrée d'audit.
+ *
  * Le journal d'audit reçoit l'historique simulé de chaque élément (daté de l'événement) et une
  * entrée « Chargement des données de démonstration ».
  */
 import { indexBalancesParJour } from '@/domaine/calculs/balances';
+import { figerCloture } from '@/domaine/calculs/journee';
 import { aujourdhui, dateHeureLocaleVersIso, decalerJour, formaterJour, jourVersDate, type Jour } from '@/domaine/dates';
+import { pluriel } from '@/domaine/texte';
 import { parametresParDefaut } from '@/domaine/parametres';
 import type { SaisieOperation } from '@/domaine/schemas';
 import { OPERATEURS, type Depot, type Journee, type Operateur, type Operation } from '@/domaine/types';
-import { ecrireAudit, ecrireOutbox, genererId, TABLES_TRACE, type EntreeAuditSaisie } from './commun';
+import { contexteEcriture, ecrireAudit, ecrireOutbox, genererId, TABLES_TRACE, type EntreeAuditSaisie } from './commun';
 import { db } from './db';
 import { ErreurDonneesExistantes } from './erreurs';
 import { decrireDepot } from './depots';
@@ -72,10 +80,16 @@ export async function chargerDonneesDemo(options: { maintenant?: Date } = {}): P
   const entier = (min: number, max: number) => min + Math.floor(aleatoire() * (max - min + 1));
   const choisir = <T>(liste: readonly T[]): T => liste[Math.floor(aleatoire() * liste.length)]!;
 
-  return db.transaction('rw', [db.operations, db.depots, db.journees, ...TABLES_TRACE()], async () => {
-    if ((await db.operations.count()) > 0) {
+  return db.transaction('rw', [db.operations, db.depots, db.journees, db.importLots, ...TABLES_TRACE()], async () => {
+    const [nbOperations, nbDepots, nbJournees, nbLots] = await Promise.all([
+      db.operations.count(),
+      db.depots.count(),
+      db.journees.count(),
+      db.importLots.count(),
+    ]);
+    if (nbOperations + nbDepots + nbJournees + nbLots > 0) {
       throw new ErreurDonneesExistantes(
-        'Les données de démonstration ne peuvent être chargées que sur une base vide (des opérations existent déjà).',
+        'Les données de démonstration ne peuvent être chargées que sur une base totalement vide (aucune opération, aucun dépôt, aucune journée, aucun import).',
       );
     }
     const parametres = (await db.parametres.get('parametres')) ? await lireParametres() : parametresParDefaut();
@@ -87,7 +101,10 @@ export async function chargerDonneesDemo(options: { maintenant?: Date } = {}): P
     const operations: Operation[] = [];
     const depots: Depot[] = [];
     const netDepuisDepot: Record<Operateur, number> = { WU: 0, RIA: 0, MG: 0 };
-    const construire = (saisie: SaisieOperation) => construireOperation(saisie, { poste, maintenant: saisie.dateHeure, parametres });
+    const construire = (saisie: SaisieOperation): Operation => ({
+      ...construireOperation(saisie, { poste, maintenant: saisie.dateHeure, parametres }),
+      demo: true,
+    });
 
     for (let jour: Jour = premierJour; jour <= jourCourant; jour = decalerJour(jour, 1)) {
       const estAujourdhui = jour === jourCourant;
@@ -151,6 +168,7 @@ export async function chargerDonneesDemo(options: { maintenant?: Date } = {}): P
             banque: 'Banque du quartier',
             compteMasque: '•••• 4821',
             statut: 'valide',
+            demo: true,
           });
           for (const l of repartition) netDepuisDepot[l.operateur] -= l.montantCentimes;
         }
@@ -211,6 +229,9 @@ export async function chargerDonneesDemo(options: { maintenant?: Date } = {}): P
         ],
         modifieLe: le,
         version: 2,
+        // Montants figés comme par une vraie clôture (D-19).
+        figee: figerCloture(jour, operations, depots, parametres, le),
+        demo: true,
         ...(jour === jourEcart ? { commentaire: 'Écart de caisse à expliquer (démonstration)' } : {}),
       });
     }
@@ -254,5 +275,84 @@ export async function chargerDonneesDemo(options: { maintenant?: Date } = {}): P
       resume: `Chargement des données de démonstration : ${operations.length} opérations, ${depots.length} dépôts, ${journees.length} journées clôturées`,
     });
     return { operations: operations.length, depots: depots.length, journeesCloturees: journees.length };
+  });
+}
+
+export interface CompteDemo {
+  operations: number;
+  depots: number;
+  journees: number;
+}
+
+/** Nombre d'enregistrements de démonstration présents (corbeille comprise). */
+export async function compterDonneesDemo(): Promise<CompteDemo> {
+  return db.transaction('r', [db.operations, db.depots, db.journees], async () => {
+    const [operations, depots, journees] = await Promise.all([
+      db.operations.filter((o) => o.demo === true).count(),
+      db.depots.filter((d) => d.demo === true).count(),
+      db.journees.filter((j) => j.demo === true).count(),
+    ]);
+    return { operations, depots, journees };
+  });
+}
+
+export interface ResultatRetraitDemo extends CompteDemo {
+  /**
+   * Journées de démonstration conservées (marque retirée) parce qu'elles contiennent aussi des
+   * opérations ou des dépôts réels : les supprimer ferait perdre leur statut et leurs constatées.
+   */
+  journeesConservees: Jour[];
+}
+
+/**
+ * Supprime définitivement les opérations, dépôts (et leurs justificatifs) et journées marqués
+ * `demo`, y compris les journées clôturées, en une transaction. Les données réelles ne sont
+ * jamais touchées ; le journal d'audit est conservé (append-only) et reçoit une entrée « purge ».
+ */
+export async function retirerDonneesDemo(): Promise<ResultatRetraitDemo> {
+  return db.transaction('rw', [db.operations, db.depots, db.journees, db.piecesJointes, ...TABLES_TRACE()], async () => {
+    const ctx = await contexteEcriture();
+    const [operations, depots, journees] = await Promise.all([
+      db.operations.filter((o) => o.demo === true).toArray(),
+      db.depots.filter((d) => d.demo === true).toArray(),
+      db.journees.filter((j) => j.demo === true).toArray(),
+    ]);
+    // Jours portant encore des données réelles (opération ou dépôt non marqué).
+    const joursDemo = journees.map((j) => j.jour);
+    const [opsJours, depotsJours] = await Promise.all([
+      db.operations.where('jour').anyOf(joursDemo).toArray(),
+      db.depots.where('jour').anyOf(joursDemo).toArray(),
+    ]);
+    const joursReels = new Set([...opsJours, ...depotsJours].filter((e) => e.demo !== true).map((e) => e.jour));
+    const aSupprimer = journees.filter((j) => !joursReels.has(j.jour));
+    const aConserver = journees.filter((j) => joursReels.has(j.jour));
+
+    await db.operations.bulkDelete(operations.map((o) => o.id));
+    const pieces = depots.map((d) => d.pieceJointeId).filter((id): id is string => id !== undefined);
+    await db.depots.bulkDelete(depots.map((d) => d.id));
+    if (pieces.length > 0) await db.piecesJointes.bulkDelete(pieces);
+    await db.journees.bulkDelete(aSupprimer.map((j) => j.jour));
+    for (const j of aConserver) {
+      const sansMarque: Journee = { ...j, modifieLe: ctx.maintenant, version: j.version + 1 };
+      delete sansMarque.demo;
+      await db.journees.put(sansMarque);
+      await ecrireOutbox(ctx, 'journee', j.jour, 'upsert', sansMarque.version);
+    }
+    for (const o of operations) await ecrireOutbox(ctx, 'operation', o.id, 'delete', o.version + 1);
+    for (const d of depots) await ecrireOutbox(ctx, 'depot', d.id, 'delete', d.version + 1);
+    for (const id of pieces) await ecrireOutbox(ctx, 'piece_jointe', id, 'delete', 1);
+    for (const j of aSupprimer) await ecrireOutbox(ctx, 'journee', j.jour, 'delete', j.version + 1);
+
+    const conservees = aConserver.map((j) => j.jour).sort();
+    await ecrireAudit(ctx, {
+      action: 'purge',
+      entite: 'systeme',
+      resume:
+        `Retrait des données de démonstration : ${pluriel(operations.length, 'opération')}, ${pluriel(depots.length, 'dépôt')}, ` +
+        `${pluriel(aSupprimer.length, 'journée')} supprimés définitivement` +
+        (conservees.length > 0 ? ` ; ${pluriel(conservees.length, 'journée conservée', 'journées conservées')} car elle${conservees.length > 1 ? 's contiennent' : ' contient'} des données réelles (${conservees.map((j) => formaterJour(j)).join(', ')})` : ''),
+      avant: { operations: operations.map((o) => o.id), depots: depots.map((d) => d.id), journees: journees.map((j) => j.jour) },
+    });
+    return { operations: operations.length, depots: depots.length, journees: aSupprimer.length, journeesConservees: conservees };
   });
 }

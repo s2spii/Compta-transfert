@@ -29,6 +29,7 @@ import { SelecteurDate } from '@/ui/SelecteurDate';
 import { Tableau, type ColonneTableau } from '@/ui/Tableau';
 import { useToast } from '@/ui/Toasts';
 import { useActionsOperation } from './ActionsOperation';
+import { BadgeDoublon } from './BadgeDoublon';
 import { ChampTexteUrl } from './ChampTexteUrl';
 import { avecParametres, compterFiltresActifs, filtresDepuisUrl, LIMITE_PAGE, montantPourUrl, offsetDepuisUrl } from './filtres';
 import { useTotauxOperations } from './totaux';
@@ -111,6 +112,7 @@ export default function PageOperations() {
         <span className="flex flex-wrap gap-1">
           <BadgeStatut entite="operation" statut={o.statut} />
           {o.supprimeLe ? <span className="rounded-full bg-critique-fond px-2 text-sm text-critique">Supprimée</span> : null}
+          {o.doublonPotentielDe ? <BadgeDoublon id={o.doublonPotentielDe} /> : null}
         </span>
       ),
     },
@@ -167,6 +169,7 @@ export default function PageOperations() {
           <span className="flex flex-wrap justify-end gap-1">
             <BadgeStatut entite="operation" statut={o.statut} />
             {o.supprimeLe ? <span className="rounded-full bg-critique-fond px-2 text-sm text-critique">Supprimée</span> : null}
+            {o.doublonPotentielDe ? <BadgeDoublon id={o.doublonPotentielDe} lien={false} /> : null}
           </span>
         </span>
       </Link>

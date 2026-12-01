@@ -12,7 +12,7 @@ import { LIBELLES_OPERATEUR } from '@/domaine/operateurs';
 import type { AuditEntree, Depot } from '@/domaine/types';
 import { annulerDepot, restaurerDepot, supprimerDepot } from '@/donnees/depots';
 import { historiqueEntite } from '@/donnees/audit';
-import { useDepot } from '@/donnees/hooks';
+import { useDepot, useParametres } from '@/donnees/hooks';
 import { LONGUEUR_MIN_MOTIF } from '@/donnees/operations';
 import { messageErreur } from '@/donnees/erreurs';
 import { Badge, BadgeOperateur, BadgeStatut } from '@/ui/Badge';
@@ -25,6 +25,7 @@ import { EnTetePage } from '@/ui/Navigation';
 import { useToast } from '@/ui/Toasts';
 import { DetailEntreeAudit } from '../Audit/DiffAudit';
 import { LIBELLES_ACTION_AUDIT } from '../Audit/outils';
+import { AvertissementJoursClotures, useConfirmationEcritureAnterieure } from '../Journee/ConfirmationAnterieure';
 import { FormulaireDepot } from './FormulaireDepot';
 import { PieceJointeVue } from './PieceJointe';
 
@@ -124,6 +125,8 @@ export default function PageDetailDepot() {
   const toast = useToast();
   const [edition, setEdition] = useState(false);
   const [dialogue, setDialogue] = useState<'annuler' | 'supprimer' | null>(null);
+  const confirmationAnterieure = useConfirmationEcritureAnterieure();
+  const parametres = useParametres();
 
   if (depot === undefined) return <Squelette lignes={5} libelle="Chargement du dépôt…" />;
   if (depot === null) {
@@ -138,9 +141,13 @@ export default function PageDetailDepot() {
   const dansCorbeille = depot.supprimeLe !== null;
   const modifiable = !dansCorbeille && depot.statut === 'valide';
 
+  // D-19 : un dépôt qui réduit la balance, daté d'avant une clôture, change l'ouverture des journées clôturées suivantes.
+  const compte = depot.statut === 'valide' && (parametres?.depotsReduisentBalance ?? true);
+
   async function restaurer() {
     if (!depot) return;
     try {
+      if (compte && !(await confirmationAnterieure.confirmer([depot.jour]))) return;
       await restaurerDepot(depot.id, { versionAttendue: depot.version });
       toast.succes('Dépôt restauré');
     } catch (e) {
@@ -207,7 +214,12 @@ export default function PageDetailDepot() {
         ouvert={dialogue === 'annuler'}
         onFermer={() => setDialogue(null)}
         titre="Annuler ce dépôt ?"
-        message="Il restera visible dans la liste mais ne comptera plus dans la comparaison avec les mouvements attendus."
+        message={
+          <>
+            <p>Il restera visible dans la liste mais ne comptera plus dans la comparaison avec les mouvements attendus.</p>
+            {compte ? <AvertissementJoursClotures jours={[depot.jour]} /> : null}
+          </>
+        }
         libelleConfirmer="Annuler le dépôt"
         justification={{ libelle: 'Motif de l’annulation', minimum: LONGUEUR_MIN_MOTIF }}
         onConfirmer={async (motif) => {
@@ -219,7 +231,12 @@ export default function PageDetailDepot() {
         ouvert={dialogue === 'supprimer'}
         onFermer={() => setDialogue(null)}
         titre="Supprimer ce dépôt ?"
-        message="Il sera placé dans la corbeille. Vous pourrez le restaurer à tout moment."
+        message={
+          <>
+            <p>Il sera placé dans la corbeille. Vous pourrez le restaurer à tout moment.</p>
+            {compte ? <AvertissementJoursClotures jours={[depot.jour]} /> : null}
+          </>
+        }
         libelleConfirmer="Supprimer"
         onConfirmer={async () => {
           await supprimerDepot(depot.id, { versionAttendue: depot.version });
@@ -227,6 +244,7 @@ export default function PageDetailDepot() {
           void naviguer(chemins.depots);
         }}
       />
+      {confirmationAnterieure.dialogue}
     </>
   );
 }

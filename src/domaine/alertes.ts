@@ -3,7 +3,7 @@
  *
  * Les identifiants sont stables (`type:clé`) pour permettre à l'UI de masquer une alerte.
  */
-import { calculerBalances, indexBalancesParJour } from './calculs/balances';
+import { calculerBalances, indexBalancesParJour, type IndexBalancesParJour } from './calculs/balances';
 import { aujourdhui, formaterDateHeure, formaterJour, type Jour } from './dates';
 import { trouverPairesDoublons } from './doublons';
 import { formaterMontant } from './montants';
@@ -22,6 +22,7 @@ export const TYPES_ALERTE = [
   'import_erreurs',
   'journee_non_cloturee',
   'sauvegarde_ancienne',
+  'cloture_modifiee',
 ] as const;
 export type TypeAlerte = (typeof TYPES_ALERTE)[number];
 
@@ -33,6 +34,7 @@ export const LIBELLES_TYPE_ALERTE: Readonly<Record<TypeAlerte, string>> = {
   import_erreurs: 'Import à vérifier',
   journee_non_cloturee: 'Journée non clôturée',
   sauvegarde_ancienne: 'Sauvegarde',
+  cloture_modifiee: 'Journée clôturée modifiée',
 };
 
 export interface Alerte {
@@ -58,6 +60,17 @@ export interface ContexteAlertes {
 }
 
 const UN_JOUR_MS = 24 * 60 * 60 * 1000;
+
+/** Index des balances par jour, calculé une fois par contexte (écarts et clôtures modifiées). */
+const indexParContexte = new WeakMap<ContexteAlertes, IndexBalancesParJour>();
+function indexPour(ctx: ContexteAlertes): IndexBalancesParJour {
+  let index = indexParContexte.get(ctx);
+  if (!index) {
+    index = indexBalancesParJour(ctx.operations, ctx.depots, ctx.parametres);
+    indexParContexte.set(ctx, index);
+  }
+  return index;
+}
 
 function descriptionOperation(op: Operation): string {
   return `${LIBELLES_OPERATEUR[op.operateur]}, ${LIBELLES_TYPE[op.type].toLowerCase()} du ${formaterDateHeure(op.dateHeure)} (${formaterMontant(op.montantCentimes, op.devise)})`;
@@ -131,16 +144,18 @@ function alertesSoldes(ctx: ContexteAlertes): Alerte[] {
 function alertesEcarts(ctx: ContexteAlertes): Alerte[] {
   const avecConstatees = ctx.journees.filter((j) => Object.keys(j.balancesConstatees).length > 0);
   if (avecConstatees.length === 0) return [];
-  const index = indexBalancesParJour(ctx.operations, ctx.depots, ctx.parametres);
+  const index = indexPour(ctx);
   const tolerance = ctx.parametres.toleranceEcartCentimes;
   const alertes: Alerte[] = [];
   for (const journee of avecConstatees) {
+    // D-19 : une journée clôturée figée se rapproche de sa clôture figée, pas du recalcul.
+    const figee = journee.statut === 'cloturee' ? journee.figee : undefined;
     const calculees = index.finDeJour(journee.jour).parOperateurCentimes;
     const details: string[] = [];
     for (const op of OPERATEURS) {
       const constatee = journee.balancesConstatees[op];
       if (constatee === undefined) continue;
-      const ecart = constatee - calculees[op];
+      const ecart = constatee - (figee ? figee.parOperateur[op].clotureCalculeeCentimes : calculees[op]);
       if (Math.abs(ecart) > tolerance) {
         details.push(`${LIBELLES_OPERATEUR[op]} ${formaterMontant(ecart, 'EUR', { signe: 'toujours' })}`);
       }
@@ -157,6 +172,56 @@ function alertesEcarts(ctx: ContexteAlertes): Alerte[] {
     }
   }
   return alertes;
+}
+
+/** Au-delà, les journées clôturées modifiées sont regroupées en une seule alerte. */
+const MAX_ALERTES_CLOTURE_MODIFIEE = 3;
+
+/**
+ * D-19 : journées clôturées dont le recalcul actuel diffère des montants figés à la clôture
+ * (écriture antérieure, paramètre de calcul modifié…). Niveau « attention », lien vers la journée.
+ */
+function alertesCloturesModifiees(ctx: ContexteAlertes): Alerte[] {
+  const figees = ctx.journees.filter((j) => j.statut === 'cloturee' && j.figee !== undefined);
+  if (figees.length === 0) return [];
+  const index = indexPour(ctx);
+  const touchees: { jour: Jour; details: string[]; totalCentimes: number }[] = [];
+  for (const journee of figees) {
+    const figee = journee.figee!;
+    const calculees = index.finDeJour(journee.jour).parOperateurCentimes;
+    const details: string[] = [];
+    let totalCentimes = 0;
+    for (const op of OPERATEURS) {
+      const ecart = calculees[op] - figee.parOperateur[op].clotureCalculeeCentimes;
+      if (ecart === 0) continue;
+      totalCentimes += ecart;
+      details.push(`${LIBELLES_OPERATEUR[op]} ${formaterMontant(ecart, 'EUR', { signe: 'toujours' })}`);
+    }
+    if (details.length > 0) touchees.push({ jour: journee.jour, details, totalCentimes });
+  }
+  if (touchees.length === 0) return [];
+  touchees.sort((a, b) => (a.jour < b.jour ? -1 : a.jour > b.jour ? 1 : 0));
+  if (touchees.length > MAX_ALERTES_CLOTURE_MODIFIEE) {
+    const premier = touchees[0]!;
+    return [
+      {
+        id: 'cloture_modifiee:groupe',
+        niveau: 'attention',
+        type: 'cloture_modifiee',
+        message: `${touchees.length} journées clôturées ont changé depuis leur clôture (la plus ancienne : ${formaterJour(premier.jour)}, ${premier.details.join(', ')}) : une opération ou un dépôt antérieur, ou un paramètre de calcul, a été modifié.`,
+        lien: `/journee/${premier.jour}`,
+        entiteIds: touchees.map((t) => t.jour),
+      },
+    ];
+  }
+  return touchees.map((t) => ({
+    id: `cloture_modifiee:${t.jour}`,
+    niveau: 'attention' as const,
+    type: 'cloture_modifiee' as const,
+    message: `La journée clôturée du ${formaterJour(t.jour)} a changé depuis sa clôture : écart de ${formaterMontant(t.totalCentimes, 'EUR', { signe: 'toujours' })} (${t.details.join(', ')}). Une opération ou un dépôt antérieur, ou un paramètre de calcul, a été modifié.`,
+    lien: `/journee/${t.jour}`,
+    entiteIds: [t.jour],
+  }));
 }
 
 function alertesImports(ctx: ContexteAlertes): Alerte[] {
@@ -182,9 +247,8 @@ function alertesImports(ctx: ContexteAlertes): Alerte[] {
 
 function alertesDoublons(ctx: ContexteAlertes): Alerte[] {
   const paires = trouverPairesDoublons(ctx.operations, ctx.parametres);
-  if (paires.length === 0) return [];
   const parId = new Map(ctx.operations.map((o) => [o.id, o]));
-  return paires.map(({ niveau, ids }) => {
+  const alertes: Alerte[] = paires.map(({ niveau, ids }) => {
     const a = parId.get(ids[0])!;
     const b = parId.get(ids[1])!;
     const message =
@@ -200,6 +264,26 @@ function alertesDoublons(ctx: ContexteAlertes): Alerte[] {
       entiteIds: [...ids],
     };
   });
+  // D-17 : marque posée à l'import (`doublonPotentielDe`), même hors de la fenêtre de détection.
+  const dejaSignalees = new Set(paires.map(({ ids }) => [...ids].sort().join(':')));
+  const active = (o: Operation | undefined): o is Operation => o !== undefined && o.supprimeLe === null && o.statut !== 'annulee';
+  for (const op of ctx.operations) {
+    if (!op.doublonPotentielDe || !active(op)) continue;
+    const original = parId.get(op.doublonPotentielDe);
+    if (!active(original)) continue;
+    const cle = [op.id, original.id].sort().join(':');
+    if (dejaSignalees.has(cle)) continue;
+    dejaSignalees.add(cle);
+    alertes.push({
+      id: `doublon_potentiel:${op.id}:${original.id}`,
+      niveau: 'attention',
+      type: 'doublon_potentiel',
+      message: `${descriptionOperation(op)} : marquée à l’import comme doublon possible de l’opération du ${formaterDateHeure(original.dateHeure)}.`,
+      lien: `/operations/${op.id}`,
+      entiteIds: [op.id, original.id],
+    });
+  }
+  return alertes;
 }
 
 function alertesJourneesNonCloturees(ctx: ContexteAlertes): Alerte[] {
@@ -265,6 +349,7 @@ export function detecterAlertes(contexte: ContexteAlertes): Alerte[] {
     ...alertesImports(contexte),
     ...alertesJourneesNonCloturees(contexte),
     ...alertesSauvegarde(contexte),
+    ...alertesCloturesModifiees(contexte),
   ];
   return alertes.sort(
     (a, b) =>

@@ -2,10 +2,10 @@
  * Détail d'une opération : lecture complète, actions (valider, annuler, supprimer, restaurer),
  * modification avec détection de conflit, historique issu du journal d'audit.
  */
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { chemins } from '@/chemins';
-import { formaterDateHeure, formaterJour } from '@/domaine/dates';
+import { formaterDateHeure, formaterJour, jourLocal } from '@/domaine/dates';
 import { LIBELLES_TYPE } from '@/domaine/operateurs';
 import type { Operation } from '@/domaine/types';
 import { ErreurConflitVersion, ErreurJourneeCloturee, ErreurValidation, messageErreur } from '@/donnees/erreurs';
@@ -16,11 +16,13 @@ import { Bouton, LienBouton } from '@/ui/Bouton';
 import { Carte } from '@/ui/Carte';
 import { EtatVide, Squelette } from '@/ui/Etats';
 import { DialogueQuitter } from '@/ui/DialogueQuitter';
-import { useBrouillonFormulaire } from '@/ui/hooks';
+import { purgerBrouillons, useBrouillonFormulaire } from '@/ui/hooks';
 import { MontantAffiche } from '@/ui/MontantAffiche';
 import { EnTetePage } from '@/ui/Navigation';
 import { useToast } from '@/ui/Toasts';
 import { useActionsOperation } from './ActionsOperation';
+import { useConfirmationEcritureAnterieure } from '../Journee/ConfirmationAnterieure';
+import { BadgeDoublon } from './BadgeDoublon';
 import { ChampsOperation } from './ChampsOperation';
 import { construireSaisie, etatDepuisOperation, type ErreursOperation, type EtatOperation } from './formulaire';
 import { HistoriqueOperation } from './HistoriqueOperation';
@@ -71,6 +73,7 @@ function DetailOperation({ operation: op }: { operation: Operation }) {
             <BadgeOperateur operateur={op.operateur} format="long" />
             <BadgeStatut entite="operation" statut={op.statut} />
             {enCorbeille ? <span className="rounded-full bg-critique-fond px-2 text-sm text-critique">Dans la corbeille</span> : null}
+            {op.doublonPotentielDe ? <BadgeDoublon id={op.doublonPotentielDe} /> : null}
           </span>
         }
         actions={
@@ -165,12 +168,20 @@ function EditionOperation({ operation: op, onTermine }: { operation: Operation; 
   const toast = useToast();
   const parametres = useParametres();
   // Version au moment où l'édition commence : toute modification concurrente ensuite est détectée.
+  // Revue #7 : le brouillon est lié à CETTE version. Un brouillon abandonné sur une version
+  // antérieure n'est jamais réappliqué (il écraserait sans conflit les modifications intermédiaires).
   const [versionAttendue] = useState(op.version);
-  const brouillon = useBrouillonFormulaire<EtatOperation>(`operation-${op.id}`, etatDepuisOperation(op));
+  const [cleBrouillon] = useState(() => `operation-${op.id}-v${op.version}`);
+  const brouillon = useBrouillonFormulaire<EtatOperation>(cleBrouillon, etatDepuisOperation(op));
+  useEffect(() => {
+    // Brouillons périmés (autres versions, ancienne clé sans version) : retirés du stockage local.
+    purgerBrouillons(`operation-${op.id}`, cleBrouillon);
+  }, [op.id, cleBrouillon]);
   const [erreurs, setErreurs] = useState<ErreursOperation>({});
   const [erreurGlobale, setErreurGlobale] = useState<{ message: string; jour?: string } | null>(null);
   const [enCours, setEnCours] = useState(false);
   const [termine, setTermine] = useState(false);
+  const confirmationAnterieure = useConfirmationEcritureAnterieure();
 
   async function enregistrer() {
     const r = construireSaisie(brouillon.valeur, { edition: true });
@@ -180,6 +191,19 @@ function EditionOperation({ operation: op, onTermine }: { operation: Operation; 
     }
     setErreurs({});
     setErreurGlobale(null);
+    // D-19 : seule une modification qui change la balance d'une opération validée demande confirmation
+    // (un commentaire corrigé ne change l'ouverture d'aucune journée).
+    const s = r.saisie;
+    const impacteBalance =
+      op.statut === 'validee' &&
+      (jourLocal(s.dateHeure) !== op.jour ||
+        s.operateur !== op.operateur ||
+        s.type !== op.type ||
+        s.montantCentimes !== op.montantCentimes ||
+        (s.fraisCentimes ?? 0) !== op.fraisCentimes ||
+        (s.commissionCentimes ?? 0) !== op.commissionCentimes ||
+        (s.devise ?? op.devise) !== op.devise);
+    if (impacteBalance && !(await confirmationAnterieure.confirmer([op.jour, jourLocal(s.dateHeure)]))) return;
     setEnCours(true);
     try {
       await modifierOperation(op.id, r.saisie, { versionAttendue });
@@ -206,6 +230,17 @@ function EditionOperation({ operation: op, onTermine }: { operation: Operation; 
       }}
     >
       <Carte titre="Modifier l’opération" registre>
+        {brouillon.restaure && brouillon.modifie ? (
+          <div role="status" aria-label="Brouillon restauré" className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-bouton border border-trait bg-bic-clair p-3 text-bic">
+            <p>
+              Vos modifications non enregistrées{brouillon.restaureLe ? ` du ${formaterDateHeure(brouillon.restaureLe)}` : ''} ont été retrouvées. Vérifiez-les avant
+              d’enregistrer.
+            </p>
+            <Bouton variante="discret" onClick={() => brouillon.effacer()}>
+              Repartir de la version enregistrée
+            </Bouton>
+          </div>
+        ) : null}
         {erreurGlobale ? (
           <div role="alert" className="mb-4 rounded-bouton border-2 border-critique bg-critique-fond p-3">
             <p className="font-semibold text-critique">{erreurGlobale.message}</p>
@@ -234,6 +269,7 @@ function EditionOperation({ operation: op, onTermine }: { operation: Operation; 
         </div>
       </Carte>
       <DialogueQuitter modifie={brouillon.modifie && !termine} />
+      {confirmationAnterieure.dialogue}
     </form>
   );
 }

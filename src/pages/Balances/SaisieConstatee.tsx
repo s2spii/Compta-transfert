@@ -38,13 +38,17 @@ function FormulaireJour({ jour, donnees }: { jour: Jour; donnees: DonneesBalance
   const toast = useToast();
   const journee = useJournee(jour);
   const [saisies, setSaisies] = useState<Partial<Record<Operateur, number | null>>>({});
+  // Revue #13 : une saisie illisible n'est pas un effacement ; elle bloque l'enregistrement.
+  const [invalides, setInvalides] = useState<ReadonlySet<Operateur>>(new Set());
   const [enCours, setEnCours] = useState(false);
+  const operateursInvalides = OPERATEURS_ORDONNES.filter((op) => invalides.has(op));
   const { operations, depots, parametres } = donnees;
   const recap = useMemo(() => recapJournee(jour, operations, depots, journee, parametres), [jour, operations, depots, journee, parametres]);
   const cloturee = journee?.statut === 'cloturee';
   const modifie = OPERATEURS.some((op) => saisies[op] !== undefined);
 
   async function enregistrer() {
+    if (operateursInvalides.length > 0) return;
     setEnCours(true);
     try {
       await saisirConstatee(jour, saisies);
@@ -81,7 +85,15 @@ function FormulaireJour({ jour, donnees }: { jour: Jour; donnees: DonneesBalance
                 autoriserNegatif
                 disabled={cloturee}
                 valeurCentimes={constatee}
-                onChange={(c) => setSaisies((s) => ({ ...s, [op]: c }))}
+                onChange={(c, { invalide }) => {
+                  setSaisies((s) => ({ ...s, [op]: c }));
+                  setInvalides((avant) => {
+                    const suivant = new Set(avant);
+                    if (invalide) suivant.add(op);
+                    else suivant.delete(op);
+                    return suivant;
+                  });
+                }}
               />
               <p aria-live="polite" className="min-h-6">
                 <IndicateurEcart {...evaluation} />
@@ -91,8 +103,14 @@ function FormulaireJour({ jour, donnees }: { jour: Jour; donnees: DonneesBalance
         })}
       </div>
       {!cloturee ? (
-        <div>
-          <Bouton variante="principal" disabled={!modifie} chargement={enCours} onClick={() => void enregistrer()}>
+        <div className="flex flex-col items-start gap-2">
+          {operateursInvalides.length > 0 ? (
+            <p role="alert" className="font-semibold text-critique">
+              Montant illisible pour {operateursInvalides.map((op) => LIBELLES_OPERATEUR[op]).join(', ')} : corrigez-le (par exemple « 1 234,56 »), ou videz le
+              champ pour retirer la balance constatée.
+            </p>
+          ) : null}
+          <Bouton variante="principal" disabled={!modifie || operateursInvalides.length > 0} chargement={enCours} onClick={() => void enregistrer()}>
             Enregistrer la balance constatée
           </Bouton>
         </div>

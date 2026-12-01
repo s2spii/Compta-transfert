@@ -1,7 +1,9 @@
 /**
  * Sauvegardes automatiques locales (D-11) : un instantané par jour (après une période
- * d'inactivité, si le dernier a plus de 24 h), plus un instantané « avant restauration » ; les 7
- * plus récents sont conservés.
+ * d'inactivité, si le dernier a plus de 24 h), plus un instantané « avant restauration ». Les 7
+ * plus récents instantanés quotidiens ou manuels sont conservés ; les instantanés « avant
+ * restauration » sont comptés À PART (les 3 plus récents) : la rotation quotidienne ne les emporte
+ * jamais (revue #9, D-16).
  *
  * Un instantané est le document de sauvegarde JSON SANS les pièces jointes (elles restent dans
  * la base ; seule l'exportation ZIP ou JSON les sauvegarde hors de l'appareil). Ces copies sont
@@ -16,6 +18,8 @@ import { construireDocument, lireDonneesBase } from './export';
 import { VERSION_FORMAT_SAUVEGARDE } from './format';
 
 export const NOMBRE_INSTANTANES_CONSERVES = 7;
+/** Instantanés « avant restauration » conservés, hors rotation quotidienne. */
+export const NOMBRE_INSTANTANES_AVANT_RESTAURATION = 3;
 export const INTERVALLE_INSTANTANES_MS = 24 * 60 * 60 * 1000;
 
 export const MOTIFS_INSTANTANE = ['quotidien', 'manuel', 'avant-restauration'] as const;
@@ -44,9 +48,14 @@ async function dateDernierInstantane(): Promise<string | undefined> {
 }
 
 async function purgerAnciens(): Promise<void> {
-  const ids = await db.instantanes.orderBy('creeLe').primaryKeys();
-  const excedent = ids.length - NOMBRE_INSTANTANES_CONSERVES;
-  if (excedent > 0) await db.instantanes.bulkDelete(ids.slice(0, excedent));
+  const ids: string[] = await db.instantanes.orderBy('creeLe').primaryKeys();
+  const avantRestauration = ids.filter((id) => motifInstantane(id) === 'avant-restauration');
+  const autres = ids.filter((id) => motifInstantane(id) !== 'avant-restauration');
+  const aSupprimer = [
+    ...autres.slice(0, Math.max(0, autres.length - NOMBRE_INSTANTANES_CONSERVES)),
+    ...avantRestauration.slice(0, Math.max(0, avantRestauration.length - NOMBRE_INSTANTANES_AVANT_RESTAURATION)),
+  ];
+  if (aSupprimer.length > 0) await db.instantanes.bulkDelete(aSupprimer);
 }
 
 export interface OptionsInstantane {

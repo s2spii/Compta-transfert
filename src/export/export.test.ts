@@ -58,9 +58,23 @@ describe('colonnes standard', () => {
     expect(lignes.map((l) => l.libelle)).toEqual(['Western Union', 'RIA', 'MoneyGram', 'Total']);
     const csv = genererCsv(colonnesRecapJournee, lignes).slice(1).split('\r\n');
     expect(csv[0]).toBe(
-      'Opérateur;Ouverture;Envois (nombre);Envois;Frais;Réceptions (nombre);Réceptions;Dépôts;Clôture calculée;Constatée;Écart',
+      'Opérateur;Ouverture;Envois (nombre);Envois;Frais;Part des frais dans la balance;Réceptions (nombre);Réceptions;Dépôts;Dépôts déduits de la balance;Clôture calculée;Constatée;Écart',
     );
-    expect(csv[1]).toBe('Western Union;0,00;1;10,00;0,00;0;0,00;0,00;10,00;;');
+    expect(csv[1]).toBe('Western Union;0,00;1;10,00;0,00;0,00;0;0,00;0,00;0,00;10,00;;');
+  });
+
+  it('récapitulatif de journée : les colonnes s’additionnent avec frais inclus et dépôts sans effet (#15)', () => {
+    const pFrais = parametres({ fraisDansBalance: { WU: 'frais_moins_commission', RIA: 'aucun', MG: 'aucun' }, depotsReduisentBalance: false });
+    const recap = recapJournee(
+      '2026-12-01',
+      [fabriquerOperation({ dateHeure: '2026-12-01T09:00:00.000Z', montantCentimes: 10_000, fraisCentimes: 500, commissionCentimes: 150 })],
+      [fabriquerDepot({ dateHeure: '2026-12-01T16:00:00.000Z', montantCentimes: 4_000 })],
+      undefined,
+      pFrais,
+    );
+    const csv = genererCsv(colonnesRecapJournee, lignesRecapJournee(recap)).slice(1).split('\r\n');
+    // 0 + 100 + 3,50 − 0 − 0 = 103,50 ; « Frais » (5,00) reste une information.
+    expect(csv[1]).toBe('Western Union;0,00;1;100,00;5,00;3,50;0;0,00;40,00;0,00;103,50;;');
   });
 });
 

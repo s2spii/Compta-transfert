@@ -11,7 +11,7 @@ import { formaterJour } from '@/domaine/dates';
 import { LIBELLES_OPERATEUR, OPERATEURS_ORDONNES } from '@/domaine/operateurs';
 import { pluriel } from '@/domaine/texte';
 import { messageErreur } from '@/donnees/erreurs';
-import { useAlertes, useBalancesCourantes, useNombreOperations, useOperations, useRecapJournee } from '@/donnees/hooks';
+import { useAlertes, useBalancesCourantes, useEtatDemo, useNombreOperations, useOperations, useRecapJournee } from '@/donnees/hooks';
 import { Badge, BadgeOperateur } from '@/ui/Badge';
 import { Bouton, LienBouton } from '@/ui/Bouton';
 import { Carte } from '@/ui/Carte';
@@ -60,6 +60,8 @@ export default function PageTableauDeBord() {
 function PremierLancement() {
   const toast = useToast();
   const [chargement, setChargement] = useState(false);
+  // D-19 : la démonstration n'est proposée que sur une base totalement vide (ni dépôt, ni journée, ni import).
+  const etatDemo = useEtatDemo();
 
   async function charger() {
     setChargement(true);
@@ -84,9 +86,11 @@ function PremierLancement() {
           <LienBouton to={chemins.nouvelleOperation} variante="principal" taille="grand" icone={<IconePlus />}>
             Nouvelle opération
           </LienBouton>
-          <Bouton taille="grand" onClick={() => void charger()} chargement={chargement}>
-            Charger des données de démonstration
-          </Bouton>
+          {etatDemo?.baseVide ? (
+            <Bouton taille="grand" onClick={() => void charger()} chargement={chargement}>
+              Charger des données de démonstration
+            </Bouton>
+          ) : null}
         </div>
       }
     />

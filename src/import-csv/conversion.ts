@@ -61,6 +61,8 @@ export function normaliserDevise(valeur: string): string | null {
 export interface ResultatConversion {
   convertie: LigneConvertie;
   erreurs: Partial<Record<ChampConverti, string>>;
+  /** Conversions réussies mais douteuses (règle `type_signe_incoherent`). */
+  avertissements: Partial<Record<ChampConverti, string>>;
 }
 
 function convertirDate(valeurs: ValeursChamps, config: ConfigurationImport, reference: Date): { iso?: string; erreur?: string } {
@@ -133,6 +135,7 @@ export interface OptionsConversion {
 export function convertirValeurs(valeurs: ValeursChamps, config: ConfigurationImport, options: OptionsConversion = {}): ResultatConversion {
   const convertie: LigneConvertie = {};
   const erreurs: ResultatConversion['erreurs'] = {};
+  const avertissements: ResultatConversion['avertissements'] = {};
   const deviseLue = valeurs.devise !== undefined ? normaliserDevise(valeurs.devise) : null;
   const separateurs = options.separateursDecimaux ?? {};
   const lire = (texte: string, champ: ChampMontantImport) => lireMontant(texte, champ, config, separateurs, deviseLue ?? 'EUR');
@@ -168,6 +171,10 @@ export function convertirValeurs(valeurs: ValeursChamps, config: ConfigurationIm
     } else if (config.typeSelonSigne) {
       convertie.montantCentimes = Math.abs(r.centimes);
       if (!erreurs.type) convertie.type = r.centimes < 0 ? 'RECEPTION' : (typeColonne ?? 'ENVOI');
+      // Type explicite contredit par le signe : le signe l'emporte, mais jamais en silence.
+      if (r.centimes < 0 && typeColonne === 'ENVOI') {
+        avertissements.type = `Type « ${valeurs.type ?? ''} » (envoi) mais montant négatif : importé comme réception (« montant négatif = réception »).`;
+      }
     } else {
       convertie.montantCentimes = r.centimes;
     }
@@ -196,5 +203,5 @@ export function convertirValeurs(valeurs: ValeursChamps, config: ConfigurationIm
   if (valeurs.client !== undefined) convertie.client = valeurs.client;
   if (valeurs.commentaire !== undefined) convertie.commentaire = valeurs.commentaire;
 
-  return { convertie, erreurs };
+  return { convertie, erreurs, avertissements };
 }

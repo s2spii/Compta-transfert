@@ -92,3 +92,66 @@ describe('journées', () => {
     expect(await listerJournees()).toHaveLength(3);
   });
 });
+
+describe('clôture figée (revue #8, D-19)', () => {
+  async function scenario() {
+    const { creerOperation } = await import('./operations');
+    const { recapJournee } = await import('@/domaine/calculs/journee');
+    const { lireParametres } = await import('./parametres');
+    await creerOperation({ dateHeure: '2026-11-28T10:00:00.000Z', operateur: 'WU', type: 'ENVOI', montantCentimes: 50_000, fraisCentimes: 900 });
+    await creerOperation({ dateHeure: '2026-11-29T10:00:00.000Z', operateur: 'WU', type: 'RECEPTION', montantCentimes: 10_000 });
+    await saisirConstatee('2026-11-29', { WU: 40_000 });
+    const recap = async (jour: string) =>
+      recapJournee(jour, await db.operations.toArray(), await db.depots.toArray(), await db.journees.get(jour), await lireParametres());
+    return { creerOperation, recap };
+  }
+
+  it('fige ouverture, totaux, clôture calculée et paramètres utilisés', async () => {
+    await scenario();
+    const journee = await cloturerJournee('2026-11-29');
+    expect(journee.figee).toMatchObject({
+      le: journee.clotureeLe,
+      devise: 'EUR',
+      fraisDansBalance: { WU: 'aucun', RIA: 'aucun', MG: 'aucun' },
+      depotsReduisentBalance: true,
+      global: { ouvertureCentimes: 50_000, clotureCalculeeCentimes: 40_000 },
+    });
+    expect(journee.figee?.parOperateur.WU).toMatchObject({ ouvertureCentimes: 50_000, receptions: { nombre: 1, totalCentimes: 10_000 }, clotureCalculeeCentimes: 40_000 });
+  });
+
+  it('une écriture sur la veille ne change pas l’écart d’une journée clôturée (scénario de la revue)', async () => {
+    const { creerOperation, recap } = await scenario();
+    await cloturerJournee('2026-11-29');
+    expect((await recap('2026-11-29')).parOperateur.WU.ecartCentimes).toBe(0);
+
+    await creerOperation({ dateHeure: '2026-11-28T15:00:00.000Z', operateur: 'WU', type: 'ENVOI', montantCentimes: 10_000 });
+    const r = await recap('2026-11-29');
+    expect(r.parOperateur.WU.ecartCentimes).toBe(0);
+    expect(r.aDesEcarts).toBe(false);
+    expect(r.ecartDepuisCloture?.globalCentimes).toBe(10_000);
+  });
+
+  it('réouverture puis re-clôture : nouveau figeage, l’ancien reste dans l’historique', async () => {
+    const { creerOperation } = await scenario();
+    const premiere = await cloturerJournee('2026-11-29');
+    await creerOperation({ dateHeure: '2026-11-28T15:00:00.000Z', operateur: 'WU', type: 'ENVOI', montantCentimes: 10_000 });
+    const rouverte = await rouvrirJournee('2026-11-29', 'Envoi oublié la veille');
+    expect(rouverte.figee).toBeUndefined();
+    expect(rouverte.historique.at(-1)).toMatchObject({ action: 'reouverture', figeeAnterieure: premiere.figee });
+
+    vi.setSystemTime(new Date('2026-12-01T16:00:00.000Z'));
+    const seconde = await cloturerJournee('2026-11-29');
+    expect(seconde.figee?.global.ouvertureCentimes).toBe(60_000);
+    expect(seconde.figee?.global.clotureCalculeeCentimes).toBe(50_000);
+    expect(seconde.historique.find((e) => e.action === 'reouverture')?.figeeAnterieure?.global.clotureCalculeeCentimes).toBe(40_000);
+  });
+
+  it('joursCloturesApres liste les journées clôturées dont l’ouverture changerait', async () => {
+    const { joursCloturesApres } = await import('./journees');
+    await cloturerJournee('2026-11-26');
+    await cloturerJournee('2026-11-28');
+    await cloturerJournee('2026-11-29');
+    expect(await joursCloturesApres('2026-11-27')).toEqual(['2026-11-28', '2026-11-29']);
+    expect(await joursCloturesApres('2026-11-29')).toEqual([]);
+  });
+});

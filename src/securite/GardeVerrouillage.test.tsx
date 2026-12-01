@@ -5,7 +5,7 @@ import { db, viderBase } from '@/donnees/db';
 import { lireParametres, mettreAJourParametres } from '@/donnees/parametres';
 import { FournisseurToasts } from '@/ui/Toasts';
 import { BoutonVerrouiller } from './BoutonVerrouiller';
-import { GardeVerrouillage } from './GardeVerrouillage';
+import { CANAL_VERROUILLAGE, GardeVerrouillage } from './GardeVerrouillage';
 import { activerPin } from './verrouillage';
 
 const PIN = '2468';
@@ -119,6 +119,36 @@ describe('avec code PIN', () => {
     await u.click(await screen.findByRole('button', { name: /verrouiller maintenant/i }));
     await ecranVerrouillage();
     expect(screen.queryByRole('heading', { name: 'Tableau de bord' })).not.toBeInTheDocument();
+  });
+
+  it('un verrouillage dans un autre onglet verrouille aussi celui-ci (revue #16)', async () => {
+    const u = userEvent.setup();
+    monter();
+    await ecranVerrouillage();
+    await u.type(screen.getByLabelText('Code PIN'), `${PIN}{Enter}`);
+    expect(await screen.findByRole('heading', { name: 'Tableau de bord' })).toBeVisible();
+    // « Verrouiller maintenant » dans un autre onglet de la même application.
+    const autreOnglet = new BroadcastChannel(CANAL_VERROUILLAGE);
+    autreOnglet.postMessage({ type: 'verrouiller' });
+    autreOnglet.close();
+    await ecranVerrouillage();
+    expect(screen.queryByRole('heading', { name: 'Tableau de bord' })).not.toBeInTheDocument();
+  });
+
+  it('« Verrouiller maintenant » prévient les autres onglets (revue #16)', async () => {
+    const u = userEvent.setup();
+    const recus: unknown[] = [];
+    const autreOnglet = new BroadcastChannel(CANAL_VERROUILLAGE);
+    autreOnglet.onmessage = (e: MessageEvent) => recus.push(e.data);
+    try {
+      monter();
+      await ecranVerrouillage();
+      await u.type(screen.getByLabelText('Code PIN'), `${PIN}{Enter}`);
+      await u.click(await screen.findByRole('button', { name: /verrouiller maintenant/i }));
+      await waitFor(() => expect(recus).toContainEqual({ type: 'verrouiller' }));
+    } finally {
+      autreOnglet.close();
+    }
   });
 
   it('verrouille quand l’onglet revient après le délai d’inactivité', async () => {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { fabriquerDepot, fabriquerJournee, fabriquerOperation, parametres } from '@/test/fabriques';
 import { detecterAlertes, type ContexteAlertes } from './alertes';
+import { figerCloture } from './calculs/journee';
 import type { ImportLot } from './types';
 
 const maintenant = new Date('2026-12-01T15:00:00.000Z'); // mardi 1er décembre 2026, 16h à Paris
@@ -209,5 +210,72 @@ describe('detecterAlertes', () => {
     expect(niveaux).toEqual([...niveaux].sort((x, y) => ['critique', 'attention', 'info'].indexOf(x) - ['critique', 'attention', 'info'].indexOf(y)));
     expect(niveaux[0]).toBe('critique');
     expect(niveaux.at(-1)).toBe('info');
+  });
+});
+
+describe('journées clôturées modifiées depuis leur clôture (revue #8)', () => {
+  const p = parametres({ derniereSauvegardeLe: '2026-11-30T10:00:00.000Z' });
+  const ops = [fabriquerOperation({ operateur: 'WU', dateHeure: '2026-11-28T10:00:00.000Z', montantCentimes: 10_000 })];
+  const journeeCloturee = () =>
+    fabriquerJournee({
+      jour: '2026-11-28',
+      statut: 'cloturee',
+      balancesConstatees: { WU: 10_000 },
+      figee: figerCloture('2026-11-28', ops, [], p, '2026-11-28T20:00:00.000Z'),
+    });
+
+  it('aucune alerte tant que le recalcul égale les montants figés', () => {
+    const alertes = detecterAlertes(contexte({ parametres: p, operations: ops, journees: [journeeCloturee()] }));
+    expect(parType(alertes, 'cloture_modifiee')).toEqual([]);
+    expect(parType(alertes, 'ecart_rapprochement')).toEqual([]);
+  });
+
+  it('écriture antérieure : alerte « attention » vers la journée, et pas d’écart de rapprochement', () => {
+    const ajout = fabriquerOperation({ operateur: 'WU', dateHeure: '2026-11-27T10:00:00.000Z', montantCentimes: 10_000 });
+    const alertes = detecterAlertes(contexte({ parametres: p, operations: [...ops, ajout], journees: [journeeCloturee()] }));
+    expect(parType(alertes, 'ecart_rapprochement')).toEqual([]);
+    const [alerte] = parType(alertes, 'cloture_modifiee');
+    expect(alerte).toMatchObject({ niveau: 'attention', lien: '/journee/2026-11-28', entiteIds: ['2026-11-28'] });
+    expect(alerte!.message.replace(/[\u202f\u00a0]/g, ' ')).toMatch(/28\/11\/2026.*\+100,00 €.*Western Union/);
+  });
+
+  it('les écarts de rapprochement d’une journée figée se mesurent sur la clôture figée', () => {
+    const journee = { ...journeeCloturee(), balancesConstatees: { WU: 8_000 } };
+    const ajout = fabriquerOperation({ operateur: 'WU', dateHeure: '2026-11-27T10:00:00.000Z', montantCentimes: 10_000 });
+    const alertes = detecterAlertes(contexte({ parametres: p, operations: [...ops, ajout], journees: [journee] }));
+    // −20 € par rapport à la clôture figée (et non −120 € par rapport au recalcul).
+    expect(parType(alertes, 'ecart_rapprochement')[0]!.message.replace(/[\u202f\u00a0]/g, ' ')).toMatch(/Western Union -20,00 €/);
+  });
+
+  it('regroupe en une seule alerte au-delà de 3 journées touchées', () => {
+    const jours = ['2026-11-24', '2026-11-25', '2026-11-26', '2026-11-27'];
+    const journees = jours.map((jour) =>
+      fabriquerJournee({ jour, statut: 'cloturee', balancesConstatees: {}, figee: figerCloture(jour, ops, [], p, `${jour}T20:00:00.000Z`) }),
+    );
+    const ajout = fabriquerOperation({ operateur: 'MG', dateHeure: '2026-11-20T10:00:00.000Z', montantCentimes: 500 });
+    const alertes = parType(detecterAlertes(contexte({ parametres: p, operations: [...ops, ajout], journees })), 'cloture_modifiee');
+    expect(alertes).toHaveLength(1);
+    expect(alertes[0]).toMatchObject({ lien: '/journee/2026-11-24', entiteIds: jours });
+    expect(alertes[0]!.message).toMatch(/4 journées clôturées/);
+  });
+});
+
+describe('doublons marqués à l’import (suite D-17)', () => {
+  it('une opération marquée doublonPotentielDe produit une alerte doublon_potentiel même hors fenêtre', () => {
+    const original = fabriquerOperation({ operateur: 'WU', dateHeure: '2026-11-25T10:00:00.000Z', montantCentimes: 10_000 });
+    const marquee = fabriquerOperation({ operateur: 'WU', dateHeure: '2026-11-28T10:00:00.000Z', montantCentimes: 10_000, statut: 'brouillon', doublonPotentielDe: original.id });
+    const alertes = parType(detecterAlertes(contexte({ operations: [original, marquee] })), 'doublon_potentiel');
+    expect(alertes).toHaveLength(1);
+    expect(alertes[0]).toMatchObject({ niveau: 'attention', lien: `/operations/${marquee.id}`, entiteIds: [marquee.id, original.id] });
+    expect(alertes[0]!.message).toMatch(/marquée à l’import/);
+  });
+
+  it('pas d’alerte si l’opération répétée est annulée ou à la corbeille, ni en double avec une paire déjà détectée', () => {
+    const original = fabriquerOperation({ operateur: 'WU', dateHeure: '2026-11-28T10:00:00.000Z', montantCentimes: 10_000, statut: 'annulee', motifAnnulation: 'erreur' });
+    const marquee = fabriquerOperation({ operateur: 'WU', dateHeure: '2026-11-28T10:02:00.000Z', montantCentimes: 10_000, doublonPotentielDe: original.id });
+    expect(parType(detecterAlertes(contexte({ operations: [original, marquee] })), 'doublon_potentiel')).toEqual([]);
+
+    const valide = { ...original, statut: 'validee' as const, motifAnnulation: undefined };
+    expect(parType(detecterAlertes(contexte({ operations: [valide, marquee] })), 'doublon_potentiel')).toHaveLength(1);
   });
 });

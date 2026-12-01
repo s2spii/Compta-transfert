@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { db, viderBase } from '@/donnees/db';
 import { lireParametres } from '@/donnees/parametres';
 import { creerOperation } from '@/donnees/operations';
@@ -138,6 +138,71 @@ describe('Paramètres › Sauvegarde et démonstration', () => {
     monter();
     const demo = await section('Données de démonstration');
     expect(await within(demo).findByText(/indisponible/i)).toBeInTheDocument();
+  });
+
+  it('retire les données de démonstration après confirmation, sans toucher aux données réelles (#14)', async () => {
+    const u = userEvent.setup();
+    const { chargerDonneesDemo } = await import('@/donnees/demo');
+    await chargerDonneesDemo({ maintenant: new Date('2026-12-01T15:00:00.000Z') });
+    const reelle = await creerOperation({ dateHeure: '2026-12-01T14:00:00.000Z', operateur: 'MG', type: 'ENVOI', montantCentimes: 4_200 });
+    monter();
+    const demo = await section('Données de démonstration');
+    expect(await within(demo).findByText(/données de démonstration sont présentes/i)).toBeInTheDocument();
+    await u.click(within(demo).getByRole('button', { name: 'Retirer les données de démonstration' }));
+    const dialogue = await screen.findByRole('dialog', { name: /retirer les données de démonstration/i });
+    expect(within(dialogue).getByText(/vos opérations et dépôts réels ne sont pas touchés/i)).toBeInTheDocument();
+    await u.click(within(dialogue).getByRole('button', { name: 'Retirer définitivement' }));
+    await waitFor(async () => expect(await db.operations.toArray()).toEqual([reelle]));
+    expect(await db.journees.count()).toBe(0);
+    expect(await within(demo).findByText(/indisponible/i)).toBeInTheDocument();
+  });
+
+  it('n’offre pas la démo sur une base qui contient déjà un dépôt ou une journée (#14)', async () => {
+    const { saisirConstatee } = await import('@/donnees/journees');
+    await saisirConstatee('2026-11-20', { WU: 123 });
+    monter();
+    const demo = await section('Données de démonstration');
+    expect(await within(demo).findByText(/indisponible/i)).toBeInTheDocument();
+    expect(within(demo).queryByRole('button', { name: /charger/i })).toBeNull();
+  });
+
+  it('après un téléchargement, ne date la sauvegarde qu’une fois l’enregistrement confirmé (#19)', async () => {
+    const u = userEvent.setup();
+    const creer = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => 'blob:sauvegarde');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    try {
+      await creerOperation({ dateHeure: '2026-11-30T10:00:00.000Z', operateur: 'WU', type: 'ENVOI', montantCentimes: 1000 });
+      monter();
+      await u.click(await screen.findByRole('button', { name: 'Exporter une sauvegarde' }));
+      const dialogue = await screen.findByRole('dialog', { name: 'Exporter une sauvegarde' });
+      await u.click(within(dialogue).getByRole('button', { name: 'Exporter' }));
+      expect(await within(dialogue).findByText('Le fichier a-t-il bien été enregistré ?')).toBeInTheDocument();
+      expect(creer).toHaveBeenCalled();
+      expect((await lireParametres()).derniereSauvegardeLe).toBeNull();
+      await u.click(within(dialogue).getByRole('button', { name: 'Oui, il est enregistré' }));
+      await waitFor(async () => expect((await lireParametres()).derniereSauvegardeLe).not.toBeNull());
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('« Non, recommencer » ne date pas la sauvegarde (#19)', async () => {
+    const u = userEvent.setup();
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => 'blob:sauvegarde');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    try {
+      await creerOperation({ dateHeure: '2026-11-30T10:00:00.000Z', operateur: 'WU', type: 'ENVOI', montantCentimes: 1000 });
+      monter();
+      await u.click(await screen.findByRole('button', { name: 'Exporter une sauvegarde' }));
+      const dialogue = await screen.findByRole('dialog', { name: 'Exporter une sauvegarde' });
+      await u.click(within(dialogue).getByRole('button', { name: 'Exporter' }));
+      await u.click(await within(dialogue).findByRole('button', { name: 'Non, recommencer' }));
+      expect(await within(dialogue).findByRole('button', { name: 'Exporter' })).toBeInTheDocument();
+      expect((await lireParametres()).derniereSauvegardeLe).toBeNull();
+      expect((await db.audit.toArray()).some((e) => e.action === 'sauvegarde')).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it('refuse un fichier de restauration invalide sans rien modifier', async () => {

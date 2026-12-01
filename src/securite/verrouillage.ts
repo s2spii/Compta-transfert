@@ -3,6 +3,11 @@
  * déverrouillage, avec compteur d'échecs et temporisation progressive PERSISTÉS dans
  * `Parametres.verrouillage` (ils survivent au rechargement de la page).
  *
+ * Revue #16 : la vérification (PBKDF2, asynchrone) se fait hors transaction ; l'enregistrement
+ * de son résultat RELIT le compteur dans la transaction d'écriture (deux essais simultanés —
+ * deux onglets — comptent pour deux) et ne réécrit jamais le champ `pin` (un code changé
+ * entre-temps n'est jamais remplacé par le hachage lu avant la vérification).
+ *
  * Toute écriture passe par `mettreAJourParametres` (action d'audit `verrouillage`) ; le journal
  * ne contient jamais le PIN ni son hachage (`parametresPourAudit` le masque).
  */
@@ -41,8 +46,17 @@ export function formaterDuree(ms: number): string {
   return `${minutes} minute${minutes > 1 ? 's' : ''}`;
 }
 
-async function enregistrerVerrouillage(verrouillage: ParametresVerrouillage, resume: string): Promise<Parametres> {
-  return mettreAJourParametres({ verrouillage }, { action: 'verrouillage', resume });
+/**
+ * Écrit l'état de verrouillage calculé à partir de l'état ACTUEL (relu dans la transaction).
+ */
+async function enregistrerVerrouillage(
+  modifier: (actuel: ParametresVerrouillage) => ParametresVerrouillage,
+  resume: string | ((apres: ParametresVerrouillage) => string),
+): Promise<Parametres> {
+  return mettreAJourParametres((p) => ({ verrouillage: modifier(p.verrouillage) }), {
+    action: 'verrouillage',
+    resume: typeof resume === 'function' ? (apres) => resume(apres.verrouillage) : resume,
+  });
 }
 
 /**
@@ -60,21 +74,28 @@ async function verifierAvecLimitation(pin: string, maintenant: Date, contexte: s
 
   if (await verifierPin(pin, verrouillage.pin)) {
     if (verrouillage.tentativesEchouees > 0 || verrouillage.bloqueJusquA !== null) {
-      await enregistrerVerrouillage({ ...verrouillage, tentativesEchouees: 0, bloqueJusquA: null }, `${contexte} réussi`);
+      await enregistrerVerrouillage((actuel) => ({ ...actuel, tentativesEchouees: 0, bloqueJusquA: null }), `${contexte} réussi`);
     } else {
       await journaliser({ action: 'verrouillage', entite: 'systeme', resume: `${contexte} réussi` });
     }
     return { ok: true };
   }
 
-  const tentatives = verrouillage.tentativesEchouees + 1;
-  const duree = dureeTemporisationMs(tentatives);
-  const bloqueJusquA = duree > 0 ? new Date(maintenant.getTime() + duree).toISOString() : null;
-  await enregistrerVerrouillage(
-    { ...verrouillage, tentativesEchouees: tentatives, bloqueJusquA },
-    `${contexte} refusé : code incorrect (échec n° ${tentatives})${duree > 0 ? `, nouvel essai possible dans ${formaterDuree(duree)}` : ''}`,
+  // Compteur relu et incrémenté dans la transaction d'écriture (pas de mise à jour perdue).
+  const dureeDe = (tentatives: number) => dureeTemporisationMs(tentatives);
+  const apres = await enregistrerVerrouillage(
+    (actuel) => {
+      const tentatives = actuel.tentativesEchouees + 1;
+      const duree = dureeDe(tentatives);
+      return { ...actuel, tentativesEchouees: tentatives, bloqueJusquA: duree > 0 ? new Date(maintenant.getTime() + duree).toISOString() : null };
+    },
+    (etat) => {
+      const duree = dureeDe(etat.tentativesEchouees);
+      return `${contexte} refusé : code incorrect (échec n° ${etat.tentativesEchouees})${duree > 0 ? `, nouvel essai possible dans ${formaterDuree(duree)}` : ''}`;
+    },
   );
-  return { ok: false, motif: 'incorrect', essaisRestants: Math.max(0, ESSAIS_AVANT_TEMPORISATION - tentatives), bloqueJusquA };
+  const { tentativesEchouees, bloqueJusquA } = apres.verrouillage;
+  return { ok: false, motif: 'incorrect', essaisRestants: Math.max(0, ESSAIS_AVANT_TEMPORISATION - tentativesEchouees), bloqueJusquA };
 }
 
 /** Message utilisateur d'un échec de vérification. */
@@ -112,9 +133,8 @@ export async function activerPin(nouveauPin: string, ancienPin?: string): Promis
   const changement = avant.verrouillage.pin !== null;
   if (changement) await exigerAncienPin(ancienPin, 'Changement de code');
   const pin = await hacherPin(nouveauPin);
-  const { verrouillage } = await lireParametres();
   return enregistrerVerrouillage(
-    { ...verrouillage, actif: true, pin, tentativesEchouees: 0, bloqueJusquA: null },
+    (actuel) => ({ ...actuel, actif: true, pin, tentativesEchouees: 0, bloqueJusquA: null }),
     changement ? 'Code PIN modifié' : 'Code PIN défini : verrouillage activé',
   );
 }
@@ -122,18 +142,16 @@ export async function activerPin(nouveauPin: string, ancienPin?: string): Promis
 /** Désactive le verrouillage et efface le hachage du PIN (ancien PIN obligatoire). */
 export async function desactiverPin(ancienPin: string): Promise<Parametres> {
   await exigerAncienPin(ancienPin, 'Désactivation du verrouillage');
-  const { verrouillage } = await lireParametres();
   return enregistrerVerrouillage(
-    { ...verrouillage, actif: false, pin: null, tentativesEchouees: 0, bloqueJusquA: null },
+    (actuel) => ({ ...actuel, actif: false, pin: null, tentativesEchouees: 0, bloqueJusquA: null }),
     'Verrouillage désactivé : code PIN effacé',
   );
 }
 
 /** Délai d'inactivité avant verrouillage automatique (1 à 240 minutes). */
 export async function modifierDelaiInactivite(minutes: number): Promise<Parametres> {
-  const { verrouillage } = await lireParametres();
   return enregistrerVerrouillage(
-    { ...verrouillage, delaiInactiviteMinutes: minutes },
+    (actuel) => ({ ...actuel, delaiInactiviteMinutes: minutes }),
     `Délai de verrouillage automatique : ${minutes} minute${minutes > 1 ? 's' : ''}`,
   );
 }

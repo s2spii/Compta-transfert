@@ -85,3 +85,35 @@ describe('ChampMontant', () => {
     expect(onChange).toHaveBeenLastCalledWith(null);
   });
 });
+
+describe('ChampMontant : saisie illisible distinguée du champ vidé (revue #13)', () => {
+  it('signale une saisie illisible par le second argument de onChange', async () => {
+    const u = userEvent.setup();
+    const appels: [number | null, boolean][] = [];
+    function Parent() {
+      const [valeur, setValeur] = useState<number | null>(500);
+      return (
+        <ChampMontant
+          libelle="Montant"
+          valeurCentimes={valeur}
+          autoriserNegatif
+          onChange={(c, etat) => {
+            appels.push([c, etat.invalide]);
+            setValeur(c);
+          }}
+        />
+      );
+    }
+    render(<Parent />);
+    const champ = screen.getByLabelText('Montant');
+    await u.clear(champ);
+    expect(appels.at(-1)).toEqual([null, false]);
+    await u.type(champ, '1 2');
+    expect(appels.at(-1)).toEqual([null, true]);
+    await u.clear(champ);
+    await u.type(champ, '-');
+    expect(appels.at(-1)).toEqual([null, true]);
+    await u.type(champ, '3');
+    expect(appels.at(-1)).toEqual([-300, false]);
+  });
+});

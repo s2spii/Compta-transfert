@@ -2,6 +2,10 @@
  * Saisie d'un montant en euros : pavé numérique mobile (`inputmode="decimal"`), saisie française
  * (« 1 234,56 », « 12.5 », « 12 € »), conversion immédiate en centimes via `parserMontant`.
  * L'erreur de format n'apparaît qu'à la sortie du champ (pas pendant la frappe).
+ *
+ * `onChange(centimes, { invalide })` : `null` signifie « champ vide » OU « saisie illisible » ;
+ * `invalide` les distingue (revue #13) — un formulaire ne doit jamais traiter une saisie
+ * illisible comme un effacement volontaire.
  */
 import { clsx } from 'clsx';
 import { useState, type InputHTMLAttributes } from 'react';
@@ -28,11 +32,16 @@ function analyser(texte: string, autoriserNegatif: boolean): Analyse {
   return { centimes: r.centimes, erreur: null };
 }
 
+export interface EtatSaisieMontant {
+  invalide: boolean;
+}
+
 export interface ProprietesChampMontant
   extends Omit<InputHTMLAttributes<HTMLInputElement>, 'id' | 'value' | 'onChange' | 'type' | 'className' | 'size'> {
   libelle: string;
   valeurCentimes: number | null;
-  onChange: (centimes: number | null) => void;
+  /** `etat.invalide` : texte présent mais illisible (ou négatif refusé) — `centimes` vaut alors `null`. */
+  onChange: (centimes: number | null, etat: EtatSaisieMontant) => void;
   aide?: string;
   /** Erreur fournie par le formulaire (prioritaire sur l'erreur de format). */
   erreur?: string | undefined;
@@ -92,9 +101,9 @@ export function ChampMontant({
             onChange={(e) => {
               const nouveau = e.target.value;
               setTexte(nouveau);
-              const { centimes } = analyser(nouveau, autoriserNegatif);
+              const { centimes, erreur: probleme } = analyser(nouveau, autoriserNegatif);
               setValeurConnue(centimes);
-              onChange(centimes);
+              onChange(centimes, { invalide: probleme !== null });
             }}
             onBlur={(e) => {
               setTouche(true);

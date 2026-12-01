@@ -68,16 +68,26 @@ export const colonnesJournalBalance: ColonneExport<Mouvement>[] = [
   { entete: 'Balance globale après', type: 'montant', valeur: (m) => m.balanceGlobaleApresCentimes },
 ];
 
-/** Ligne de récapitulatif : un opérateur ou le total. */
+/**
+ * Ligne de récapitulatif : un opérateur ou le total. Revue #15 : les colonnes s'additionnent —
+ * ouverture + envois + part des frais − réceptions − dépôts déduits = clôture calculée.
+ */
 export interface LigneRecapJournee extends RecapOperateurJournee {
   libelle: string;
+  /** Part des frais intégrée à la balance (D-05.5) : impact des envois − principal. */
+  partFraisCentimes: number;
+  /** Dépôts qui réduisent la balance (0 si `depotsReduisentBalance` est désactivé, D-05.6). */
+  depotsDeduitsCentimes: number;
 }
 
 export function lignesRecapJournee(recap: RecapJournee): LigneRecapJournee[] {
-  return [
-    ...OPERATEURS_ORDONNES.map((op) => ({ ...recap.parOperateur[op], libelle: LIBELLES_OPERATEUR[op] })),
-    { ...recap.global, libelle: 'Total' },
-  ];
+  const ligne = (r: RecapOperateurJournee, libelle: string): LigneRecapJournee => ({
+    ...r,
+    libelle,
+    partFraisCentimes: r.envois.impactBalanceCentimes - r.envois.totalCentimes,
+    depotsDeduitsCentimes: recap.depotsReduisentBalance ? r.depots.totalCentimes : 0,
+  });
+  return [...OPERATEURS_ORDONNES.map((op) => ligne(recap.parOperateur[op], LIBELLES_OPERATEUR[op])), ligne(recap.global, 'Total')];
 }
 
 export const colonnesRecapJournee: ColonneExport<LigneRecapJournee>[] = [
@@ -86,9 +96,11 @@ export const colonnesRecapJournee: ColonneExport<LigneRecapJournee>[] = [
   { entete: 'Envois (nombre)', type: 'nombre', valeur: (l) => l.envois.nombre },
   { entete: 'Envois', type: 'montant', valeur: (l) => l.envois.totalCentimes },
   { entete: 'Frais', type: 'montant', valeur: (l) => l.envois.fraisCentimes },
+  { entete: 'Part des frais dans la balance', type: 'montant', valeur: (l) => l.partFraisCentimes },
   { entete: 'Réceptions (nombre)', type: 'nombre', valeur: (l) => l.receptions.nombre },
   { entete: 'Réceptions', type: 'montant', valeur: (l) => l.receptions.totalCentimes },
   { entete: 'Dépôts', type: 'montant', valeur: (l) => l.depots.totalCentimes },
+  { entete: 'Dépôts déduits de la balance', type: 'montant', valeur: (l) => l.depotsDeduitsCentimes },
   { entete: 'Clôture calculée', type: 'montant', valeur: (l) => l.clotureCalculeeCentimes },
   { entete: 'Constatée', type: 'montant', valeur: (l) => l.constateeCentimes },
   { entete: 'Écart', type: 'montant', valeur: (l) => l.ecartCentimes },

@@ -154,6 +154,8 @@ export interface Operation extends MetaEnregistrement {
    * son lot : elle reste en brouillon jusqu'à une validation individuelle ou explicite.
    */
   doublonPotentielDe?: string | undefined;
+  /** Ajout D-19 : opération créée par les données de démonstration (retirables d'un bloc). */
+  demo?: true | undefined;
   /** `operateur|type|montantCentimes|jour|refNormalisee` (D-08). */
   empreinte: string;
   /**
@@ -185,6 +187,8 @@ export interface Depot extends MetaEnregistrement {
   pieceJointeId?: string | undefined;
   statut: StatutDepot;
   motifAnnulation?: string | undefined;
+  /** Ajout D-19 : dépôt créé par les données de démonstration (retirables d'un bloc). */
+  demo?: true | undefined;
 }
 
 // ─── Pièce jointe ───────────────────────────────────────────────────────────
@@ -192,7 +196,7 @@ export interface Depot extends MetaEnregistrement {
 export interface PieceJointe {
   id: string;
   nom: string;
-  /** `image/*` ou `application/pdf`. */
+  /** Liste blanche `TYPES_MIME_PIECE_JOINTE` (JPEG, PNG, WebP, HEIC/HEIF, PDF). */
   typeMime: string;
   /** ≤ 10 Mo. */
   tailleOctets: number;
@@ -209,6 +213,50 @@ export interface EvenementJournee {
   le: string;
   par: string;
   justification?: string | undefined;
+  /**
+   * Réouverture (revue #8, D-19) : montants qui étaient figés par la clôture annulée. La
+   * re-clôture fige de nouveaux montants ; l'historique garde ainsi les précédents.
+   */
+  figeeAnterieure?: ClotureFigee | undefined;
+}
+
+/** Nombre et total d'un type de mouvement. */
+export interface TotauxFiges {
+  nombre: number;
+  totalCentimes: number;
+}
+
+/** Envois figés : totaux, frais, commission et impact sur la balance (principal + part de frais). */
+export interface EnvoisFiges {
+  nombre: number;
+  totalCentimes: number;
+  fraisCentimes: number;
+  commissionCentimes: number;
+  impactBalanceCentimes: number;
+}
+
+/** Montants d'une journée (un opérateur, ou le total) figés à la clôture (D-19). */
+export interface MontantsFigesJournee {
+  ouvertureCentimes: number;
+  envois: EnvoisFiges;
+  receptions: TotauxFiges;
+  depots: TotauxFiges;
+  clotureCalculeeCentimes: number;
+}
+
+/**
+ * Montants figés à la clôture d'une journée (revue #8, D-19) et paramètres de calcul utilisés :
+ * une journée clôturée affiche ces montants, quel que soit le recalcul ultérieur de l'historique.
+ */
+export interface ClotureFigee {
+  /** Horodatage du figeage (= `clotureeLe`). */
+  le: string;
+  /** Devise gérée au moment de la clôture. */
+  devise: string;
+  fraisDansBalance: Record<Operateur, ModeFrais>;
+  depotsReduisentBalance: boolean;
+  parOperateur: Record<Operateur, MontantsFigesJournee>;
+  global: MontantsFigesJournee;
 }
 
 export interface Journee {
@@ -220,6 +268,13 @@ export interface Journee {
   commentaire?: string | undefined;
   clotureeLe?: string | undefined;
   clotureePar?: string | undefined;
+  /**
+   * Ajout D-19 : montants figés à la clôture (absent pour une journée ouverte, et pour une journée
+   * clôturée avant cette version ou restaurée d'une ancienne sauvegarde : elle est alors recalculée).
+   */
+  figee?: ClotureFigee | undefined;
+  /** Ajout D-19 : enregistrement créé par les données de démonstration (retirables d'un bloc). */
+  demo?: true | undefined;
   historique: EvenementJournee[];
   modifieLe: string;
   version: number;

@@ -8,6 +8,7 @@
  */
 import { z } from 'zod';
 import { estJourValide } from './dates';
+import { MONTANT_MAX_CENTIMES } from './montants';
 import {
   ACTIONS_AUDIT,
   ACTIONS_SYNCHRO,
@@ -55,13 +56,20 @@ export const LONGUEUR_MAX = {
 export const schemaIdentifiant = z.string().min(1).max(100);
 export const schemaDateHeure = z.iso.datetime({ offset: true, error: 'Date et heure ISO 8601 attendues' });
 export const schemaJour = z.string().refine(estJourValide, { error: 'Jour invalide (format AAAA-MM-JJ attendu)' });
-export const schemaCentimes = z.int({ error: 'Montant en centimes entier attendu' });
+/** Revue #10 : montants bornés à ±`MONTANT_MAX_CENTIMES` (sommes et tris sûrs, aucun débordement). */
+const MESSAGE_MONTANT_TROP_GRAND = 'Montant trop grand (999 999 999,99 € au maximum)';
+export const schemaCentimes = z
+  .int({ error: 'Montant en centimes entier attendu' })
+  .min(-MONTANT_MAX_CENTIMES, { error: MESSAGE_MONTANT_TROP_GRAND })
+  .max(MONTANT_MAX_CENTIMES, { error: MESSAGE_MONTANT_TROP_GRAND });
 export const schemaCentimesPositifs = z
   .int({ error: 'Montant en centimes entier attendu' })
-  .positive({ error: 'Le montant doit être strictement positif' });
+  .positive({ error: 'Le montant doit être strictement positif' })
+  .max(MONTANT_MAX_CENTIMES, { error: MESSAGE_MONTANT_TROP_GRAND });
 export const schemaCentimesPositifsOuNuls = z
   .int({ error: 'Montant en centimes entier attendu' })
-  .nonnegative({ error: 'Le montant ne peut pas être négatif' });
+  .nonnegative({ error: 'Le montant ne peut pas être négatif' })
+  .max(MONTANT_MAX_CENTIMES, { error: MESSAGE_MONTANT_TROP_GRAND });
 export const schemaDevise = z.string().regex(/^[A-Z]{3}$/, { error: 'Code devise ISO 4217 attendu (ex. EUR)' });
 export const schemaOperateur = z.enum(OPERATEURS, { error: 'Opérateur inconnu (WU, RIA ou MG attendu)' });
 export const schemaTypeOperation = z.enum(TYPES_OPERATION, { error: 'Type inconnu (ENVOI ou RECEPTION attendu)' });
@@ -106,6 +114,8 @@ export const schemaOperationBase = schemaMetaEnregistrement.extend({
   ligneImport: z.int().positive().optional(),
   /** D-17 : doublon potentiel de cette opération (facultatif, compatible avec les sauvegardes v1). */
   doublonPotentielDe: schemaIdentifiant.optional(),
+  /** D-19 : marque des données de démonstration (facultative, compatible v1). */
+  demo: z.literal(true).optional(),
   empreinte: z.string(),
   refNormalisee: z.string(),
 });
@@ -191,6 +201,8 @@ export const schemaDepotBase = schemaMetaEnregistrement.extend({
   devise: schemaDevise,
   statut: z.enum(STATUTS_DEPOT),
   motifAnnulation: texteOptionnel(LONGUEUR_MAX.motif),
+  /** D-19 : marque des données de démonstration (facultative, compatible v1). */
+  demo: z.literal(true).optional(),
 });
 
 export const schemaDepot = schemaDepotBase.superRefine((d, ctx) => {
@@ -207,14 +219,24 @@ export type SaisieDepot = z.input<typeof schemaSaisieDepot>;
 
 // ─── Pièce jointe ───────────────────────────────────────────────────────────
 
+/**
+ * Revue #17 : liste blanche des types de justificatifs. Un SVG (ou tout autre type) ouvert
+ * depuis une URL `blob:` s'exécuterait dans l'origine de l'application : refusé partout (saisie,
+ * schéma, restauration).
+ */
+export const TYPES_MIME_PIECE_JOINTE = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'application/pdf'] as const;
+/** Images affichables en aperçu (`<img>`) par les navigateurs courants. */
+export const TYPES_MIME_APERCU = ['image/jpeg', 'image/png', 'image/webp'] as const;
+export const MESSAGE_TYPE_PIECE_JOINTE = 'Seules les photos (JPEG, PNG, WebP, HEIC) et les PDF sont acceptés';
+
 export function estTypeMimeAutorise(typeMime: string): boolean {
-  return typeMime.startsWith('image/') || typeMime === 'application/pdf';
+  return (TYPES_MIME_PIECE_JOINTE as readonly string[]).includes(typeMime);
 }
 
 export const schemaPieceJointe = z.object({
   id: schemaIdentifiant,
   nom: z.string().min(1).max(255),
-  typeMime: z.string().refine(estTypeMimeAutorise, { error: 'Seules les images et les PDF sont acceptés' }),
+  typeMime: z.string().refine(estTypeMimeAutorise, { error: MESSAGE_TYPE_PIECE_JOINTE }),
   tailleOctets: z
     .int()
     .nonnegative()
@@ -225,11 +247,33 @@ export const schemaPieceJointe = z.object({
 
 // ─── Journée ────────────────────────────────────────────────────────────────
 
+const schemaTotauxFiges = z.object({ nombre: z.int().nonnegative(), totalCentimes: z.int() });
+
+/** Montants cumulés (ouverture, clôture) : entiers sûrs, sans la borne d'un montant unitaire. */
+export const schemaMontantsFigesJournee = z.object({
+  ouvertureCentimes: z.int(),
+  envois: schemaTotauxFiges.extend({ fraisCentimes: z.int(), commissionCentimes: z.int(), impactBalanceCentimes: z.int() }),
+  receptions: schemaTotauxFiges,
+  depots: schemaTotauxFiges,
+  clotureCalculeeCentimes: z.int(),
+});
+
+/** D-19 : montants figés à la clôture (facultatif : absent des journées antérieures et des sauvegardes v1). */
+export const schemaClotureFigee = z.object({
+  le: schemaDateHeure,
+  devise: schemaDevise,
+  fraisDansBalance: z.record(schemaOperateur, z.enum(MODES_FRAIS)),
+  depotsReduisentBalance: z.boolean(),
+  parOperateur: z.record(schemaOperateur, schemaMontantsFigesJournee),
+  global: schemaMontantsFigesJournee,
+});
+
 export const schemaEvenementJournee = z.object({
   action: z.enum(['cloture', 'reouverture', 'saisie_constatee']),
   le: schemaDateHeure,
   par: z.string().max(LONGUEUR_MAX.court),
   justification: texteOptionnel(LONGUEUR_MAX.motif),
+  figeeAnterieure: schemaClotureFigee.optional(),
 });
 
 export const schemaJournee = z.object({
@@ -239,6 +283,8 @@ export const schemaJournee = z.object({
   commentaire: texteOptionnel(LONGUEUR_MAX.commentaire),
   clotureeLe: schemaDateHeure.optional(),
   clotureePar: z.string().max(LONGUEUR_MAX.court).optional(),
+  figee: schemaClotureFigee.optional(),
+  demo: z.literal(true).optional(),
   historique: z.array(schemaEvenementJournee),
   modifieLe: schemaDateHeure,
   version: z.int().nonnegative(),

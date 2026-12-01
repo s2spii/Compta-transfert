@@ -92,6 +92,17 @@ export interface DocumentSauvegarde {
 export interface SauvegardeValidee {
   meta: MetaSauvegarde;
   tables: DonneesTables;
+  /**
+   * SHA-256 (hexadécimal) du fichier lu (du fichier chiffré tel quel s'il l'était, du contenu de
+   * l'instantané pour une copie locale). Tracé dans l'audit de la restauration (revue #9).
+   */
+  empreinteFichier?: string | undefined;
+}
+
+/** SHA-256 hexadécimal d'un contenu. */
+export async function empreinteSha256(octets: Uint8Array<ArrayBuffer>): Promise<string> {
+  const empreinte = await crypto.subtle.digest('SHA-256', octets);
+  return Array.from(new Uint8Array(empreinte), (o) => o.toString(16).padStart(2, '0')).join('');
 }
 
 export function compterTables(tables: { [T in TableSauvegardee]: readonly unknown[] }): CompteursSauvegarde {

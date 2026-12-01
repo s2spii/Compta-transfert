@@ -5,7 +5,7 @@
 import { aujourdhui, debutMois, debutSemaine, finMois, finSemaine, type Jour, type Periode } from '@/domaine/dates';
 import { formaterMontant } from '@/domaine/montants';
 import { LIBELLES_OPERATEUR } from '@/domaine/operateurs';
-import { estTypeMimeAutorise, TAILLE_MAX_PIECE_JOINTE_OCTETS } from '@/domaine/schemas';
+import { estTypeMimeAutorise, MESSAGE_TYPE_PIECE_JOINTE, TAILLE_MAX_PIECE_JOINTE_OCTETS } from '@/domaine/schemas';
 import type { Operateur } from '@/domaine/types';
 
 /** Montant saisi pour chaque opérateur dans le mode « plusieurs opérateurs ». */
@@ -49,9 +49,9 @@ export function partsDepuisRepartition(repartition: readonly { operateur: Operat
   return parts;
 }
 
-/** Vérifie un justificatif avant envoi : image ou PDF, 10 Mo maximum. */
+/** Vérifie un justificatif avant envoi : photo (JPEG, PNG, WebP, HEIC/HEIF) ou PDF, 10 Mo maximum. */
 export function erreurPieceJointe(fichier: Pick<File, 'type' | 'size'>): string | undefined {
-  if (!estTypeMimeAutorise(fichier.type)) return 'Ce fichier n’est pas accepté : choisissez une photo (image) ou un PDF.';
+  if (!estTypeMimeAutorise(fichier.type)) return `Ce fichier n’est pas accepté. ${MESSAGE_TYPE_PIECE_JOINTE}.`;
   if (fichier.size > TAILLE_MAX_PIECE_JOINTE_OCTETS) {
     return `Ce fichier est trop lourd (${formaterTaille(fichier.size)}). La taille maximale est de ${formaterTaille(TAILLE_MAX_PIECE_JOINTE_OCTETS)}.`;
   }

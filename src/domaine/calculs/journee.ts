@@ -4,10 +4,14 @@
  * - Ouverture = balance à la fin du jour précédent (cumul de tous les mouvements antérieurs).
  * - Clôture calculée = ouverture + envois (avec part de frais) − réceptions − dépôts (si D-05.6).
  * - Écart = constatée − calculée ; hors tolérance si |écart| > `toleranceEcartCentimes`.
+ * - D-19 : une journée CLÔTURÉE qui porte des montants figés (`journee.figee`) affiche ces
+ *   montants (ouverture, totaux, clôture calculée) et mesure ses écarts sur la clôture figée ; le
+ *   recalcul actuel n'apparaît que dans `ecartDepuisCloture`. Sans montants figés (journée
+ *   clôturée avant D-19, sauvegarde v1), elle est recalculée comme avant.
  */
 import { memeJourMoisPrecedent, memeJourSemainePrecedente, veille, type Jour, type Periode } from '../dates';
 import { deviseGeree } from '../parametres';
-import { OPERATEURS, type Journee, type Operateur, type Parametres, type StatutJournee } from '../types';
+import { OPERATEURS, type ClotureFigee, type Journee, type MontantsFigesJournee, type Operateur, type Parametres, type StatutJournee } from '../types';
 import {
   calculerBalances,
   estDepotCompte,
@@ -63,7 +67,26 @@ export interface RecapJournee {
   nombreDevisesNonGerees: number;
   /** Vrai si au moins un écart dépasse la tolérance. */
   aDesEcarts: boolean;
+  /** D-19 : vrai si les montants affichés sont ceux figés à la clôture. */
+  figee: boolean;
+  /** Paramètre D-05.6 appliqué aux montants affichés (celui de la clôture pour une journée figée). */
+  depotsReduisentBalance: boolean;
+  /**
+   * D-19 : recalcul actuel − montants figés de la clôture calculée (par opérateur et total), et
+   * paramètres de calcul changés depuis la clôture. `null` si la journée n'est pas figée.
+   */
+  ecartDepuisCloture: EcartDepuisCloture | null;
 }
+
+export interface EcartDepuisCloture {
+  parOperateur: Record<Operateur, number>;
+  globalCentimes: number;
+  /** Vrai si `fraisDansBalance`, `depotsReduisentBalance` ou la devise ont changé depuis la clôture. */
+  parametresModifies: boolean;
+}
+
+/** Journée telle que la lit le récapitulatif. */
+export type JourneeRecap = Pick<Journee, 'statut' | 'balancesConstatees'> & Partial<Pick<Journee, 'figee'>>;
 
 function recapVide(ouvertureCentimes: number): RecapOperateurJournee {
   return {
@@ -78,12 +101,125 @@ function recapVide(ouvertureCentimes: number): RecapOperateurJournee {
   };
 }
 
-/** Récapitulatif d'une journée, par opérateur et global. */
+function montantsFiges(r: RecapOperateurJournee): MontantsFigesJournee {
+  return {
+    ouvertureCentimes: r.ouvertureCentimes,
+    envois: { ...r.envois },
+    receptions: { ...r.receptions },
+    depots: { ...r.depots },
+    clotureCalculeeCentimes: r.clotureCalculeeCentimes,
+  };
+}
+
+/**
+ * Montants à figer à la clôture d'une journée (D-19) : exactement ceux du récapitulatif calculé
+ * à cet instant, avec les paramètres de calcul utilisés.
+ */
+export function figerCloture(
+  jour: Jour,
+  operations: readonly OperationCalcul[],
+  depots: readonly DepotCalcul[],
+  parametres: ParametresCalcul,
+  le: string,
+): ClotureFigee {
+  const recap = calculerRecap(jour, operations, depots, undefined, { ...parametres, toleranceEcartCentimes: 0 });
+  const parOperateur = {} as Record<Operateur, MontantsFigesJournee>;
+  for (const op of OPERATEURS) parOperateur[op] = montantsFiges(recap.parOperateur[op]);
+  return {
+    le,
+    devise: deviseGeree(parametres),
+    fraisDansBalance: { ...parametres.fraisDansBalance },
+    depotsReduisentBalance: parametres.depotsReduisentBalance,
+    parOperateur,
+    global: montantsFiges(recap.global),
+  };
+}
+
+function parametresDifferents(figee: ClotureFigee, parametres: ParametresCalcul): boolean {
+  return (
+    figee.devise !== deviseGeree(parametres) ||
+    figee.depotsReduisentBalance !== parametres.depotsReduisentBalance ||
+    OPERATEURS.some((op) => figee.fraisDansBalance[op] !== parametres.fraisDansBalance[op])
+  );
+}
+
+/** Applique constatées et tolérance à des montants (figés ou calculés). */
+function avecConstatee(base: MontantsFigesJournee, constatee: number | undefined, tolerance: number): RecapOperateurJournee {
+  const r: RecapOperateurJournee = {
+    ouvertureCentimes: base.ouvertureCentimes,
+    envois: { ...base.envois },
+    receptions: { ...base.receptions },
+    depots: { ...base.depots },
+    clotureCalculeeCentimes: base.clotureCalculeeCentimes,
+    constateeCentimes: null,
+    ecartCentimes: null,
+    ecartHorsTolerance: false,
+  };
+  if (constatee !== undefined) {
+    r.constateeCentimes = constatee;
+    r.ecartCentimes = constatee - r.clotureCalculeeCentimes;
+    r.ecartHorsTolerance = Math.abs(r.ecartCentimes) > tolerance;
+  }
+  return r;
+}
+
+/**
+ * Récapitulatif d'une journée, par opérateur et global. Journée clôturée avec montants figés :
+ * montants figés affichés, écarts mesurés sur la clôture figée, `ecartDepuisCloture` renseigné.
+ */
 export function recapJournee(
   jour: Jour,
   operations: readonly OperationCalcul[],
   depots: readonly DepotCalcul[],
-  journee: Pick<Journee, 'statut' | 'balancesConstatees'> | undefined,
+  journee: JourneeRecap | undefined,
+  parametres: ParametresJournee,
+): RecapJournee {
+  const calcule = calculerRecap(jour, operations, depots, journee, parametres);
+  const figee = journee?.statut === 'cloturee' ? journee.figee : undefined;
+  if (!figee) return calcule;
+
+  const constatees = journee?.balancesConstatees ?? {};
+  const tolerance = parametres.toleranceEcartCentimes;
+  const parOperateur = {} as Record<Operateur, RecapOperateurJournee>;
+  const ecartParOperateur = {} as Record<Operateur, number>;
+  let sommeConstatees = 0;
+  let nombreConstatees = 0;
+  let sommeEcarts: number | null = null;
+  for (const op of OPERATEURS) {
+    const r = avecConstatee(figee.parOperateur[op], constatees[op], tolerance);
+    parOperateur[op] = r;
+    ecartParOperateur[op] = calcule.parOperateur[op].clotureCalculeeCentimes - r.clotureCalculeeCentimes;
+    if (r.constateeCentimes !== null && r.ecartCentimes !== null) {
+      sommeConstatees += r.constateeCentimes;
+      nombreConstatees++;
+      sommeEcarts = (sommeEcarts ?? 0) + r.ecartCentimes;
+    }
+  }
+  const global = avecConstatee(figee.global, undefined, tolerance);
+  global.constateeCentimes = nombreConstatees === OPERATEURS.length ? sommeConstatees : null;
+  global.ecartCentimes = sommeEcarts;
+  global.ecartHorsTolerance = sommeEcarts !== null && Math.abs(sommeEcarts) > tolerance;
+  return {
+    ...calcule,
+    parOperateur,
+    global,
+    aDesEcarts: global.ecartHorsTolerance || OPERATEURS.some((op) => parOperateur[op].ecartHorsTolerance),
+    figee: true,
+    depotsReduisentBalance: figee.depotsReduisentBalance,
+    ecartDepuisCloture: {
+      parOperateur: ecartParOperateur,
+      globalCentimes: calcule.global.clotureCalculeeCentimes - figee.global.clotureCalculeeCentimes,
+      parametresModifies: parametresDifferents(figee, parametres),
+    },
+  };
+}
+
+/** Récapitulatif recalculé sur l'historique (sans tenir compte des montants figés). */
+function calculerRecap(
+  jour: Jour,
+  operations: readonly OperationCalcul[],
+  depots: readonly DepotCalcul[],
+  journee: JourneeRecap | undefined,
   parametres: ParametresJournee,
 ): RecapJournee {
   const ouverture = calculerBalances(operations, depots, parametres, { avantLeJour: jour });
@@ -177,6 +313,9 @@ export function recapJournee(
     nombreAnnulees,
     nombreDevisesNonGerees,
     aDesEcarts: global.ecartHorsTolerance || OPERATEURS.some((op) => parOperateur[op].ecartHorsTolerance),
+    figee: false,
+    depotsReduisentBalance: parametres.depotsReduisentBalance,
+    ecartDepuisCloture: null,
   };
 }
 
@@ -249,7 +388,7 @@ export function comparerJournees(
   jour: Jour,
   operations: readonly OperationCalcul[],
   depots: readonly DepotCalcul[],
-  journees: readonly Pick<Journee, 'jour' | 'statut' | 'balancesConstatees'>[],
+  journees: readonly (Pick<Journee, 'jour'> & JourneeRecap)[],
   parametres: ParametresJournee,
 ): ComparaisonsJournee {
   const parJour = new Map(journees.map((j) => [j.jour, j]));

@@ -21,6 +21,7 @@ import { Squelette } from '@/ui/Etats';
 import { MontantAffiche } from '@/ui/MontantAffiche';
 import { useToast } from '@/ui/Toasts';
 import { ClotureJournee } from './ClotureJournee';
+import { EcartDepuisCloture } from './EcartDepuisCloture';
 import { Comparaison } from './Comparaison';
 import { exporterJournee } from './exportJournee';
 import { IndicateurEcart } from './IndicateurEcart';
@@ -108,6 +109,8 @@ function ContenuJournee({ jour }: { jour: string }) {
               {pluriel(recap.nombreDevisesNonGerees, 'opération')} dans une autre devise {recap.nombreDevisesNonGerees > 1 ? 'sont exclues' : 'est exclue'} des totaux.
             </p>
           ) : null}
+
+          <EcartDepuisCloture recap={recap} journee={journee} />
 
           <RecapOperateurs recap={recap} toleranceCentimes={parametres.toleranceEcartCentimes} modifiable={modifiable} />
 

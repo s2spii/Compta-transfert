@@ -33,6 +33,17 @@ export const colonnesExportJournee: ColonneExport<LigneExportJournee>[] = [
 export function construireLignesJournee(recap: RecapJournee, operations: readonly Operation[], depots: readonly Depot[]): LigneExportJournee[] {
   const m = (c: number) => formaterMontant(c);
   const lignes: LigneExportJournee[] = [];
+  // Revue #15 : le détail s'additionne (part des frais intégrée, dépôts sans effet signalés).
+  const mouvements = (r: RecapJournee['global']): string[] => {
+    const partFrais = r.envois.impactBalanceCentimes - r.envois.totalCentimes;
+    return [
+      `Ouverture ${m(r.ouvertureCentimes)}`,
+      `Envois ${r.envois.nombre} (${m(r.envois.totalCentimes)})`,
+      ...(partFrais !== 0 ? [`Part des frais ${m(partFrais)}`] : []),
+      `Réceptions ${r.receptions.nombre} (${m(r.receptions.totalCentimes)})`,
+      `Dépôts ${m(r.depots.totalCentimes)}${recap.depotsReduisentBalance ? '' : ' (sans effet sur la balance)'}`,
+    ];
+  };
   for (const op of OPERATEURS_ORDONNES) {
     const r = recap.parOperateur[op];
     lignes.push({
@@ -43,10 +54,7 @@ export function construireLignesJournee(recap: RecapJournee, operations: readonl
       statut: '',
       montantCentimes: r.clotureCalculeeCentimes,
       detail: [
-        `Ouverture ${m(r.ouvertureCentimes)}`,
-        `Envois ${r.envois.nombre} (${m(r.envois.totalCentimes)})`,
-        `Réceptions ${r.receptions.nombre} (${m(r.receptions.totalCentimes)})`,
-        `Dépôts ${m(r.depots.totalCentimes)}`,
+        ...mouvements(r),
         r.constateeCentimes === null ? 'Constatée non saisie' : `Constatée ${m(r.constateeCentimes)}, écart ${formaterMontant(r.ecartCentimes ?? 0, 'EUR', { signe: 'toujours' })}`,
       ].join(' ; '),
     });
@@ -60,11 +68,16 @@ export function construireLignesJournee(recap: RecapJournee, operations: readonl
     statut: '',
     montantCentimes: g.clotureCalculeeCentimes,
     detail: [
-      `Ouverture ${m(g.ouvertureCentimes)}`,
-      `Envois ${g.envois.nombre} (${m(g.envois.totalCentimes)})`,
-      `Réceptions ${g.receptions.nombre} (${m(g.receptions.totalCentimes)})`,
-      `Dépôts ${m(g.depots.totalCentimes)}`,
+      ...mouvements(g),
       g.ecartCentimes === null ? 'Aucun écart saisi' : `Écart ${formaterMontant(g.ecartCentimes, 'EUR', { signe: 'toujours' })}`,
+      // D-19 : montants figés à la clôture, et écart avec le recalcul actuel s'il y en a un.
+      ...(recap.figee && recap.ecartDepuisCloture
+        ? [
+            recap.ecartDepuisCloture.globalCentimes !== 0 || recap.ecartDepuisCloture.parametresModifies
+              ? `Montants figés à la clôture ; écart depuis la clôture ${formaterMontant(recap.ecartDepuisCloture.globalCentimes, 'EUR', { signe: 'toujours' })}`
+              : 'Montants figés à la clôture',
+          ]
+        : []),
     ].join(' ; '),
   });
   for (const o of operations) {

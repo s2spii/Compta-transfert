@@ -9,6 +9,9 @@
  * - Pendant un verrouillage ultérieur, l'application reste montée mais masquée et inerte : une
  *   saisie en cours n'est pas perdue.
  * - Expose `useVerrouillage()` (« Verrouiller maintenant ») à toute l'application.
+ * - Revue #16 : « Verrouiller maintenant » verrouille aussi les AUTRES onglets de l'application
+ *   (BroadcastChannel `CANAL_VERROUILLAGE`). Le verrouillage par inactivité reste propre à chaque
+ *   onglet (l'utilisateur peut être actif dans un autre) ; le déverrouillage ne se propage pas.
  *
  * Le PIN protège l'accès au poste ; il ne chiffre pas les données (voir docs/SECURITE.md).
  */
@@ -21,6 +24,17 @@ import { useInactivite } from './useInactivite';
 import { verrouillageDisponible } from './verrouillage';
 
 type Etat = 'chargement' | 'verrouille' | 'ouvert';
+
+/** Canal de diffusion entre onglets de la même application (même origine). */
+export const CANAL_VERROUILLAGE = 'compta-transfert:verrouillage';
+
+interface MessageVerrouillage {
+  type: 'verrouiller';
+}
+
+function estMessageVerrouillage(donnees: unknown): donnees is MessageVerrouillage {
+  return typeof donnees === 'object' && donnees !== null && (donnees as { type?: unknown }).type === 'verrouiller';
+}
 
 export function GardeVerrouillage({ children }: { children: ReactNode }) {
   // `null` : base illisible → pas de verrouillage possible (il n'y a alors rien à protéger).
@@ -42,13 +56,34 @@ export function GardeVerrouillage({ children }: { children: ReactNode }) {
   const verrouille = etat === 'verrouille' && disponible;
   if (etat !== 'chargement' && !verrouille && !applicationMontee) setApplicationMontee(true);
 
-  const verrouiller = useCallback(() => {
+  const verrouillerCetOnglet = useCallback(() => {
     focusAvantVerrouillage.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setEtat('verrouille');
   }, []);
 
+  // Canal entre onglets : un verrouillage manuel ailleurs verrouille cet onglet.
+  const canal = useRef<BroadcastChannel | null>(null);
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    const c = new BroadcastChannel(CANAL_VERROUILLAGE);
+    c.onmessage = (e: MessageEvent) => {
+      if (estMessageVerrouillage(e.data)) verrouillerCetOnglet();
+    };
+    canal.current = c;
+    return () => {
+      c.close();
+      canal.current = null;
+    };
+  }, [verrouillerCetOnglet]);
+
+  /** « Verrouiller maintenant » : cet onglet et tous les autres. */
+  const verrouiller = useCallback(() => {
+    verrouillerCetOnglet();
+    canal.current?.postMessage({ type: 'verrouiller' } satisfies MessageVerrouillage);
+  }, [verrouillerCetOnglet]);
+
   const delaiMs = (parametres?.verrouillage.delaiInactiviteMinutes ?? 10) * 60_000;
-  useInactivite(disponible && etat === 'ouvert', delaiMs, verrouiller);
+  useInactivite(disponible && etat === 'ouvert', delaiMs, verrouillerCetOnglet);
 
   // Rend le focus là où il était avant le verrouillage.
   useEffect(() => {

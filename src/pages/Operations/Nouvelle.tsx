@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { chemins } from '@/chemins';
-import { aujourdhui, dateHeureLocaleVersIso, estJourValide, formaterDateHeure, formaterJour } from '@/domaine/dates';
+import { aujourdhui, dateHeureLocaleVersIso, estJourValide, formaterDateHeure, formaterJour, jourLocal } from '@/domaine/dates';
 import { estOperateur, LIBELLES_OPERATEUR, LIBELLES_TYPE } from '@/domaine/operateurs';
 import type { SaisieOperation } from '@/domaine/schemas';
 import { TYPES_OPERATION, type Operation } from '@/domaine/types';
@@ -21,6 +21,7 @@ import { useBrouillonFormulaire } from '@/ui/hooks';
 import { MontantAffiche } from '@/ui/MontantAffiche';
 import { EnTetePage } from '@/ui/Navigation';
 import { useToast } from '@/ui/Toasts';
+import { useConfirmationEcritureAnterieure } from '../Journee/ConfirmationAnterieure';
 import { ChampsOperation } from './ChampsOperation';
 import { construireSaisie, ETAT_VIDE, type ErreursOperation, type EtatOperation } from './formulaire';
 
@@ -61,6 +62,7 @@ export default function PageNouvelleOperation() {
   const [declencheurFocus, setDeclencheurFocus] = useState(0);
   const [destination, setDestination] = useState<string | null>(null);
   const formulaire = useRef<HTMLFormElement>(null);
+  const confirmationAnterieure = useConfirmationEcritureAnterieure();
 
   // Navigation après enregistrement : une fois le brouillon effacé (rendu sans modification),
   // pour que la garde de sortie ne se déclenche pas.
@@ -90,6 +92,8 @@ export default function PageNouvelleOperation() {
 
   async function ecrire(saisie: SaisieOperation, autre: boolean) {
     try {
+      // D-19 : un brouillon ne compte pas ; une opération validée datée d'avant une clôture la change.
+      if (saisie.statut !== 'brouillon' && !(await confirmationAnterieure.confirmer([jourLocal(saisie.dateHeure)]))) return;
       apresEnregistrement(await creerOperation(saisie), autre);
     } catch (e) {
       if (e instanceof ErreurJourneeCloturee) setJourCloture(e);
@@ -236,6 +240,7 @@ export default function PageNouvelleOperation() {
           ))}
         </ul>
       </Dialogue>
+      {confirmationAnterieure.dialogue}
     </>
   );
 }

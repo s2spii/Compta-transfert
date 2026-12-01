@@ -135,11 +135,14 @@ export async function preparerLignes(
     (ligne) => {
       const valeursLues = extraireValeurs(ligne.cellules, indices, {});
       const valeurs = extraireValeurs(ligne.cellules, indices, configuration.valeursParDefaut);
-      const { convertie, erreurs } = convertirValeurs(valeurs, configuration, { reference, separateursDecimaux });
+      const { convertie, erreurs, avertissements } = convertirValeurs(valeurs, configuration, { reference, separateursDecimaux });
       const correction = options.corrections?.[ligne.numero];
       if (correction) {
         Object.assign(convertie, correction);
-        for (const champ of Object.keys(correction) as (keyof LigneConvertie)[]) delete erreurs[champ];
+        for (const champ of Object.keys(correction) as (keyof LigneConvertie)[]) {
+          delete erreurs[champ];
+          delete avertissements[champ];
+        }
       }
       resultat.push({
         numero: ligne.numero,
@@ -149,6 +152,7 @@ export async function preparerLignes(
         valeurs,
         convertie,
         erreurs,
+        avertissements,
         corrigee: correction !== undefined,
       });
     },

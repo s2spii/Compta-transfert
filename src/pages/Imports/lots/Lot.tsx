@@ -28,6 +28,7 @@ import { IconeTelecharger, IconeValide } from '@/ui/icones';
 import { Onglets, Pagination } from '@/ui/Navigation';
 import { Tableau } from '@/ui/Tableau';
 import { useToast } from '@/ui/Toasts';
+import { AvertissementJoursClotures, useConfirmationEcritureAnterieure } from '../../Journee/ConfirmationAnterieure';
 import { formaterTaille } from '../outils';
 
 const TONS_RAPPORT: Record<StatutLigneImport, TonBadge> = { importee: 'succes', ignoree: 'neutre', erreur: 'critique', doublon: 'bic' };
@@ -144,6 +145,8 @@ function DialogueValidation({ lot, ouvert, onFermer }: { lot: ImportLot; ouvert:
         {pluriel(apercu.aValider.length, 'opération')} {accord(apercu.aValider.length, 'deviendra validée et comptera', 'deviendront validées et compteront')} dans les
         balances.
       </p>
+      {/* D-19 : des opérations datées d'avant une clôture changent l'ouverture des journées clôturées suivantes. */}
+      <AvertissementJoursClotures jours={[...apercu.aValider, ...(validerAussi ? enAttente.map((e) => e.operation) : [])].map((o) => o.jour)} />
       {enAttente.length > 0 ? (
         <div className="flex flex-col gap-2 rounded-champ border border-attention bg-attention-fond p-3">
           <p className="font-semibold">
@@ -200,10 +203,12 @@ export function BrouillonsRestants({ lot }: { lot: ImportLot }) {
   const toast = useToast();
   const page = useOperations(lot.statut === 'valide' ? { importId: lot.id, statuts: ['brouillon'] } : { importId: '' }, { limite: 200, tri: 'date_asc' });
   const [enCours, setEnCours] = useState<string | null>(null);
+  const confirmationAnterieure = useConfirmationEcritureAnterieure();
   if (lot.statut !== 'valide' || !page || page.total === 0) return null;
   const valider = async (op: Operation) => {
     setEnCours(op.id);
     try {
+      if (!(await confirmationAnterieure.confirmer([op.jour]))) return;
       await validerOperation(op.id, { versionAttendue: op.version });
       toast.succes(`Opération validée : ${decrireOperationLot(op)}`);
     } catch (e) {
@@ -243,6 +248,7 @@ export function BrouillonsRestants({ lot }: { lot: ImportLot }) {
           </li>
         ))}
       </ul>
+      {confirmationAnterieure.dialogue}
     </div>
   );
 }
