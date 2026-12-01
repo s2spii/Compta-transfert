@@ -1,8 +1,41 @@
 /**
- * Dépôts — squelette du lot 1, à remplacer par l'agent du lot 2 (export par défaut obligatoire).
+ * Dépôts en banque (`/depots`) : liste filtrable et comparaison avec les mouvements attendus.
  */
-import { PageEnConstruction } from '@/coquille/PageEnConstruction';
+import { useSearchParams } from 'react-router';
+import { chemins } from '@/chemins';
+import { LienBouton } from '@/ui/Bouton';
+import { IconePlus } from '@/ui/icones';
+import { EnTetePage, Onglets } from '@/ui/Navigation';
+import { ComparaisonDepots } from './ComparaisonDepots';
+import { ListeDepots } from './ListeDepots';
+
+type IdOnglet = 'liste' | 'comparaison';
 
 export default function PageDepots() {
-  return <PageEnConstruction titre="Dépôts" description="Dépôts en banque et rapprochement avec les mouvements attendus." />;
+  const [params, setParams] = useSearchParams();
+  const actif: IdOnglet = params.get('onglet') === 'comparaison' ? 'comparaison' : 'liste';
+  return (
+    <>
+      <EnTetePage
+        titre="Dépôts en banque"
+        description="L’argent déposé à la banque, et ce qu’il reste à déposer selon vos envois et réceptions."
+        actions={
+          <LienBouton to={chemins.nouveauDepot} variante="principal" icone={<IconePlus />}>
+            Nouveau dépôt
+          </LienBouton>
+        }
+      />
+      <Onglets<IdOnglet>
+        libelle="Affichage des dépôts"
+        actif={actif}
+        onChange={(id) => setParams(id === 'liste' ? new URLSearchParams() : new URLSearchParams({ onglet: id }))}
+        onglets={[
+          { id: 'liste', libelle: 'Liste des dépôts' },
+          { id: 'comparaison', libelle: 'Comparaison aux attendus' },
+        ]}
+      >
+        {actif === 'liste' ? <ListeDepots /> : <ComparaisonDepots />}
+      </Onglets>
+    </>
+  );
 }
