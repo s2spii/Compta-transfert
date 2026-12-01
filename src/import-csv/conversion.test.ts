@@ -1,0 +1,149 @@
+import { describe, expect, it } from 'vitest';
+import { convertirValeurs, normaliserDevise, reconnaitreOperateur, reconnaitreType } from './conversion';
+import type { ConfigurationImport } from './types';
+
+const config = (modifs: Partial<ConfigurationImport> = {}): ConfigurationImport => ({
+  operateur: 'WU',
+  encodage: 'auto',
+  separateur: 'auto',
+  lignesAIgnorer: 0,
+  aEntete: true,
+  mapping: {},
+  formatDate: 'dd/MM/yyyy HH:mm',
+  separateurDecimal: 'auto',
+  valeursType: { ENVOI: ['Envoi'], RECEPTION: ['Paiement'] },
+  typeSelonSigne: false,
+  valeursParDefaut: {},
+  ...modifs,
+});
+
+describe('reconnaitreType', () => {
+  it('compare sans casse ni accents aux valeurs du profil, puis aux mots usuels', () => {
+    const valeurs = { ENVOI: ['Émis'], RECEPTION: ['PAY-OUT'] };
+    expect(reconnaitreType('emis', valeurs)).toBe('ENVOI');
+    expect(reconnaitreType('pay out', valeurs)).toBe('RECEPTION');
+    expect(reconnaitreType('Réception', valeurs)).toBe('RECEPTION');
+    expect(reconnaitreType('SEND', valeurs)).toBe('ENVOI');
+    expect(reconnaitreType('Inconnu', valeurs)).toBeNull();
+  });
+});
+
+describe('reconnaitreOperateur', () => {
+  it('reconnaît les codes et noms usuels et les valeurs du profil', () => {
+    expect(reconnaitreOperateur('Western Union', undefined)).toBe('WU');
+    expect(reconnaitreOperateur('moneygram', undefined)).toBe('MG');
+    expect(reconnaitreOperateur('RIA', undefined)).toBe('RIA');
+    expect(reconnaitreOperateur('W.U.', { WU: ['W.U.'] })).toBe('WU');
+    expect(reconnaitreOperateur('Wise', undefined)).toBeNull();
+  });
+});
+
+describe('normaliserDevise', () => {
+  it('met en majuscules et traduit le symbole euro', () => {
+    expect(normaliserDevise(' eur ')).toBe('EUR');
+    expect(normaliserDevise('€')).toBe('EUR');
+    expect(normaliserDevise('usd')).toBe('USD');
+    expect(normaliserDevise('Euros')).toBeNull();
+  });
+});
+
+describe('convertirValeurs', () => {
+  it('convertit une ligne complète', () => {
+    const r = convertirValeurs(
+      {
+        dateHeure: '01/12/2026 14:05',
+        type: 'Envoi',
+        montant: '1 234,56',
+        frais: '12,00',
+        commission: '3,5',
+        devise: 'eur',
+        mtcn: '123 456 7890',
+        reference: 'R-1',
+        client: 'Mme Exemple',
+        commentaire: 'RAS',
+      },
+      config(),
+    );
+    expect(r.erreurs).toEqual({});
+    expect(r.convertie).toEqual({
+      dateHeure: new Date(2026, 11, 1, 14, 5).toISOString(),
+      operateur: 'WU',
+      type: 'ENVOI',
+      montantCentimes: 123_456,
+      fraisCentimes: 1_200,
+      commissionCentimes: 350,
+      devise: 'EUR',
+      mtcn: '123 456 7890',
+      reference: 'R-1',
+      client: 'Mme Exemple',
+      commentaire: 'RAS',
+    });
+  });
+
+  it('combine une date et une heure situées dans deux colonnes', () => {
+    const r = convertirValeurs({ date: '30/11/2026', heure: '09:15', type: 'Envoi', montant: '10' }, config({ formatDate: 'dd/MM/yyyy' }));
+    expect(r.convertie.dateHeure).toBe(new Date(2026, 10, 30, 9, 15).toISOString());
+  });
+
+  it('signale une date illisible avec le format attendu', () => {
+    const r = convertirValeurs({ dateHeure: '31/02/2026', type: 'Envoi', montant: '10' }, config({ formatDate: 'dd/MM/yyyy' }));
+    expect(r.convertie.dateHeure).toBeUndefined();
+    expect(r.erreurs.dateHeure).toBe('Date illisible : « 31/02/2026 » (format attendu : jj/mm/aaaa)');
+  });
+
+  it('signale une heure illisible', () => {
+    const r = convertirValeurs({ date: '30/11/2026', heure: '25h', type: 'Envoi', montant: '10' }, config({ formatDate: 'dd/MM/yyyy' }));
+    expect(r.erreurs.dateHeure).toBe('Heure illisible : « 25h »');
+  });
+
+  it('signale une date absente', () => {
+    expect(convertirValeurs({ type: 'Envoi', montant: '10' }, config()).erreurs.dateHeure).toBe('Date absente');
+  });
+
+  it('applique le séparateur décimal du profil', () => {
+    const r = convertirValeurs({ dateHeure: '01/12/2026 10:00', type: 'Envoi', montant: '1.234' }, config({ separateurDecimal: '.' }));
+    expect(r.convertie.montantCentimes).toBe(123);
+  });
+
+  it('signale un montant illisible ou absent', () => {
+    expect(convertirValeurs({ dateHeure: '01/12/2026 10:00', type: 'Envoi', montant: 'abc' }, config()).erreurs.montantCentimes).toBe('Montant invalide : « abc »');
+    expect(convertirValeurs({ dateHeure: '01/12/2026 10:00', type: 'Envoi' }, config()).erreurs.montantCentimes).toBe('Montant absent');
+  });
+
+  it('garde un montant négatif tel quel sans « type selon le signe »', () => {
+    const r = convertirValeurs({ dateHeure: '01/12/2026 10:00', type: 'Envoi', montant: '-50,00' }, config());
+    expect(r.convertie).toMatchObject({ type: 'ENVOI', montantCentimes: -5_000 });
+  });
+
+  it('type selon le signe : négatif ⇒ réception (valeur absolue), positif ⇒ envoi', () => {
+    const c = config({ typeSelonSigne: true });
+    expect(convertirValeurs({ dateHeure: '01/12/2026 10:00', montant: '-50,00' }, c).convertie).toMatchObject({ type: 'RECEPTION', montantCentimes: 5_000 });
+    expect(convertirValeurs({ dateHeure: '01/12/2026 10:00', montant: '50,00' }, c).convertie).toMatchObject({ type: 'ENVOI', montantCentimes: 5_000 });
+    expect(convertirValeurs({ dateHeure: '01/12/2026 10:00', montant: '50,00', type: 'Paiement' }, c).convertie.type).toBe('RECEPTION');
+  });
+
+  it('signale un type inconnu ou absent', () => {
+    expect(convertirValeurs({ dateHeure: '01/12/2026 10:00', type: 'Change', montant: '10' }, config()).erreurs.type).toBe('Type inconnu : « Change »');
+    expect(convertirValeurs({ dateHeure: '01/12/2026 10:00', montant: '10' }, config()).erreurs.type).toBe('Type absent');
+  });
+
+  it('lit l’opérateur dans une colonne quand le profil n’en fixe pas', () => {
+    const c = config({ operateur: null, valeursOperateur: { MG: ['MGI'] } });
+    expect(convertirValeurs({ dateHeure: '01/12/2026 10:00', type: 'Envoi', montant: '10', operateur: 'mgi' }, c).convertie.operateur).toBe('MG');
+    expect(convertirValeurs({ dateHeure: '01/12/2026 10:00', type: 'Envoi', montant: '10', operateur: 'Wise' }, c).erreurs.operateur).toBe('Opérateur inconnu : « Wise »');
+    expect(convertirValeurs({ dateHeure: '01/12/2026 10:00', type: 'Envoi', montant: '10' }, c).erreurs.operateur).toBe('Opérateur absent');
+  });
+
+  it('l’opérateur fixe du profil l’emporte sur la colonne', () => {
+    expect(convertirValeurs({ dateHeure: '01/12/2026 10:00', type: 'Envoi', montant: '10', operateur: 'RIA' }, config()).convertie.operateur).toBe('WU');
+  });
+
+  it('signale une devise, des frais ou une commission illisibles', () => {
+    const r = convertirValeurs({ dateHeure: '01/12/2026 10:00', type: 'Envoi', montant: '10', devise: 'Euros', frais: 'x', commission: 'y' }, config());
+    expect(r.erreurs).toEqual({
+      devise: 'Devise inconnue : « Euros » (code à 3 lettres attendu, ex. EUR)',
+      fraisCentimes: 'Frais invalides : « x »',
+      commissionCentimes: 'Commission invalide : « y »',
+    });
+  });
+});

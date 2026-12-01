@@ -1,0 +1,8 @@
+Date;Heure;Opérateur;Type;Montant;Frais;Devise;MTCN;Client;Commentaire
+25/11/2026;09:12;WU;Envoi;150,00;4,90;EUR;1000000001;Client Exemple 1;
+25/11/2026;10:40;RIA;Réception;80,50;;EUR;RIA-0002;Client Exemple 2;
+25/11/2026;11:05;MG;Envoi;1 250,00;12,00;EUR;MG-0003;Client Exemple 3;Montant élevé confirmé
+
+26/11/2026;14:30;WU;Retrait;200,00;;EUR;1000000004;Client Exemple 4;
+26/11/2026;15:02;WU;Envoi;douze;;EUR;1000000005;Client Exemple 5;Ligne volontairement en erreur
+26/11/2026;16:45;WU;Envoi;150,00;4,90;EUR;1000000001;Client Exemple 1;Doublon volontaire de la ligne 2

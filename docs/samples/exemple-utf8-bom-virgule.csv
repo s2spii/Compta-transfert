@@ -1,0 +1,5 @@
+﻿Date,Time,MTCN,Transaction Type,Principal,Charges,Currency,Customer Name
+27/11/2026,09:05,2000000001,Send,300.00,9.90,EUR,"Client, Exemple A"
+27/11/2026,09:40,2000000002,Pay,120.00,0.00,EUR,"Client, Exemple B"
+27/11/2026,11:15,2000000003,Send,"1,500.00",25.00,EUR,"Client, Exemple C"
+27/11/2026,12:00,2000000004,Send,45.00,3.50,USD,"Client, Exemple D"
