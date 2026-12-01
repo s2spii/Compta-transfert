@@ -100,6 +100,6 @@ Après chaque lot : `npm run typecheck`, `npm run lint`, `npm test`, `npm run bu
 |---|---|---|
 | 0 — Cadrage | ✅ Terminé | `find-skills` exécuté (registre bloqué → packs GitHub installés), PLAN.md, DECISIONS.md |
 | 1 — Socle | ✅ Terminé | 272 tests verts (domaine 99,5 % de couverture), typecheck/lint/build OK, E2E fumée OK. TypeScript 6.0.3 (typescript-eslint). API : `docs/ARCHITECTURE.md` |
-| 2 — Modules | ⏳ En cours | Agents B, C, D, E, F en parallèle |
-| 3 — QA / revue | ⬜ À faire | |
+| 2 — Modules | ✅ Terminé | B, C, D, E, F livrés et commités séparément ; 599 tests verts, typecheck/lint/build OK ; hors-ligne vérifié en conditions réelles par F |
+| 3 — QA / revue | ⏳ En cours | G (E2E, accessibilité, responsive, performance 50 000 opérations, correctifs connus) et H (revue de code indépendante) en parallèle |
 | 4 — Finalisation | ⬜ À faire | |
