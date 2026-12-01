@@ -1,0 +1,240 @@
+/**
+ * Listes détaillées et modifiables des opérations et des dépôts d'une journée : liens vers le
+ * détail, validation / annulation (avec motif) / suppression via les repositories.
+ */
+import { useState } from 'react';
+import { annulerDepot, supprimerDepot } from '@/donnees/depots';
+import { annulerOperation, supprimerOperation, validerOperation } from '@/donnees/operations';
+import { chemins } from '@/chemins';
+import type { Jour } from '@/domaine/dates';
+import { formaterHeure } from '@/domaine/dates';
+import { LIBELLES_OPERATEUR, LIBELLES_TYPE } from '@/domaine/operateurs';
+import type { Depot, Operation } from '@/domaine/types';
+import { messageErreur } from '@/donnees/erreurs';
+import { LONGUEUR_MIN_MOTIF } from '@/donnees/operations';
+import { BadgeOperateur, BadgeStatut } from '@/ui/Badge';
+import { Bouton, LienBouton } from '@/ui/Bouton';
+import { Carte } from '@/ui/Carte';
+import { ConfirmerDialogue } from '@/ui/Dialogue';
+import { EtatVide } from '@/ui/Etats';
+import { IconePlus } from '@/ui/icones';
+import { MontantAffiche } from '@/ui/MontantAffiche';
+import { Tableau, type ColonneTableau } from '@/ui/Tableau';
+import { useToast } from '@/ui/Toasts';
+
+type Cible =
+  | { sorte: 'annuler-operation'; operation: Operation }
+  | { sorte: 'supprimer-operation'; operation: Operation }
+  | { sorte: 'annuler-depot'; depot: Depot }
+  | { sorte: 'supprimer-depot'; depot: Depot };
+
+export interface PropsListesJour {
+  jour: Jour;
+  operations: readonly Operation[];
+  depots: readonly Depot[];
+  /** Actions possibles (journée ouverte). */
+  modifiable: boolean;
+}
+
+function descriptionOperation(o: Operation): string {
+  return `${LIBELLES_TYPE[o.type]} ${LIBELLES_OPERATEUR[o.operateur]} de ${formaterHeure(o.dateHeure)}`;
+}
+
+function descriptionDepot(d: Depot): string {
+  return `dépôt de ${formaterHeure(d.dateHeure)}`;
+}
+
+export function ListesJour({ jour, operations, depots, modifiable }: PropsListesJour) {
+  const toast = useToast();
+  const [cible, setCible] = useState<Cible | null>(null);
+
+  async function valider(o: Operation) {
+    try {
+      await validerOperation(o.id, { versionAttendue: o.version });
+      toast.succes('Opération validée');
+    } catch (e) {
+      toast.erreur(messageErreur(e));
+    }
+  }
+
+  const colonnesOperations: ColonneTableau<Operation>[] = [
+    { cle: 'heure', entete: 'Heure', rendu: (o) => formaterHeure(o.dateHeure) },
+    { cle: 'operateur', entete: 'Opérateur', rendu: (o) => <BadgeOperateur operateur={o.operateur} /> },
+    { cle: 'type', entete: 'Type', rendu: (o) => LIBELLES_TYPE[o.type] },
+    { cle: 'reference', entete: 'Référence', rendu: (o) => o.reference ?? o.mtcn ?? '—', masquerSurMobile: true },
+    { cle: 'montant', entete: 'Montant', alignement: 'droite', rendu: (o) => <MontantAffiche centimes={o.montantCentimes} /> },
+    { cle: 'statut', entete: 'Statut', rendu: (o) => <BadgeStatut entite="operation" statut={o.statut} /> },
+    ...(modifiable
+      ? [
+          {
+            cle: 'actions',
+            entete: 'Actions',
+            alignement: 'droite' as const,
+            rendu: (o: Operation) => (
+              <span className="flex flex-wrap justify-end gap-1">
+                {o.statut === 'brouillon' ? (
+                  <Bouton variante="secondaire" aria-label={`Valider l’opération : ${descriptionOperation(o)}`} onClick={() => void valider(o)}>
+                    Valider
+                  </Bouton>
+                ) : null}
+                {o.statut !== 'annulee' ? (
+                  <Bouton variante="discret" aria-label={`Annuler l’opération : ${descriptionOperation(o)}`} onClick={() => setCible({ sorte: 'annuler-operation', operation: o })}>
+                    Annuler
+                  </Bouton>
+                ) : null}
+                <Bouton variante="discret" aria-label={`Supprimer l’opération : ${descriptionOperation(o)}`} onClick={() => setCible({ sorte: 'supprimer-operation', operation: o })}>
+                  Supprimer
+                </Bouton>
+              </span>
+            ),
+          },
+        ]
+      : []),
+  ];
+
+  const colonnesDepots: ColonneTableau<Depot>[] = [
+    { cle: 'heure', entete: 'Heure', rendu: (d) => formaterHeure(d.dateHeure) },
+    {
+      cle: 'repartition',
+      entete: 'Répartition',
+      rendu: (d) => (
+        <span className="flex flex-wrap gap-x-3 gap-y-1">
+          {d.repartition.map((l) => (
+            <span key={l.operateur} className="inline-flex items-center gap-1.5">
+              <BadgeOperateur operateur={l.operateur} />
+              <MontantAffiche centimes={l.montantCentimes} />
+            </span>
+          ))}
+        </span>
+      ),
+    },
+    { cle: 'reference', entete: 'Référence', rendu: (d) => d.reference ?? '—', masquerSurMobile: true },
+    { cle: 'montant', entete: 'Total', alignement: 'droite', rendu: (d) => <MontantAffiche centimes={d.montantCentimes} /> },
+    { cle: 'statut', entete: 'Statut', rendu: (d) => <BadgeStatut entite="depot" statut={d.statut} /> },
+    ...(modifiable
+      ? [
+          {
+            cle: 'actions',
+            entete: 'Actions',
+            alignement: 'droite' as const,
+            rendu: (d: Depot) => (
+              <span className="flex flex-wrap justify-end gap-1">
+                {d.statut === 'valide' ? (
+                  <Bouton variante="discret" aria-label={`Annuler le ${descriptionDepot(d)}`} onClick={() => setCible({ sorte: 'annuler-depot', depot: d })}>
+                    Annuler
+                  </Bouton>
+                ) : null}
+                <Bouton variante="discret" aria-label={`Supprimer le ${descriptionDepot(d)}`} onClick={() => setCible({ sorte: 'supprimer-depot', depot: d })}>
+                  Supprimer
+                </Bouton>
+              </span>
+            ),
+          },
+        ]
+      : []),
+  ];
+
+  const fermer = () => setCible(null);
+
+  return (
+    <>
+      <Carte
+        titre={`Opérations du jour (${operations.length})`}
+        actions={
+          modifiable ? (
+            <LienBouton variante="principal" icone={<IconePlus />} to={`${chemins.nouvelleOperation}?jour=${jour}`}>
+              Ajouter une opération
+            </LienBouton>
+          ) : undefined
+        }
+      >
+        <Tableau
+          colonnes={colonnesOperations}
+          lignes={operations}
+          cleLigne={(o) => o.id}
+          legende="Opérations du jour"
+          lienLigne={(o) => chemins.operation(o.id)}
+          classeLigne={(o) => (o.statut === 'annulee' ? 'opacity-70' : undefined)}
+          vide={<EtatVide titre="Aucune opération ce jour-là" message="Les opérations saisies à cette date apparaîtront ici." />}
+        />
+      </Carte>
+
+      <Carte
+        titre={`Dépôts en banque du jour (${depots.length})`}
+        actions={
+          modifiable ? (
+            <LienBouton icone={<IconePlus />} to={`${chemins.nouveauDepot}?jour=${jour}`}>
+              Nouveau dépôt
+            </LienBouton>
+          ) : undefined
+        }
+      >
+        <Tableau
+          colonnes={colonnesDepots}
+          lignes={depots}
+          cleLigne={(d) => d.id}
+          legende="Dépôts en banque du jour"
+          lienLigne={(d) => chemins.depot(d.id)}
+          classeLigne={(d) => (d.statut === 'annule' ? 'opacity-70' : undefined)}
+          vide={<EtatVide titre="Aucun dépôt ce jour-là" message="Les dépôts en banque de la journée apparaîtront ici." />}
+        />
+      </Carte>
+
+      <ConfirmerDialogue
+        ouvert={cible?.sorte === 'annuler-operation'}
+        onFermer={fermer}
+        titre="Annuler cette opération ?"
+        message="Elle restera visible mais ne comptera plus dans les balances."
+        libelleConfirmer="Annuler l’opération"
+        libelleAnnuler="Garder l’opération"
+        justification={{ libelle: 'Motif de l’annulation', minimum: LONGUEUR_MIN_MOTIF }}
+        onConfirmer={async (motif) => {
+          if (cible?.sorte !== 'annuler-operation') return;
+          await annulerOperation(cible.operation.id, motif, { versionAttendue: cible.operation.version });
+          toast.succes('Opération annulée');
+        }}
+      />
+      <ConfirmerDialogue
+        ouvert={cible?.sorte === 'supprimer-operation'}
+        onFermer={fermer}
+        titre="Supprimer cette opération ?"
+        message="Elle sera placée dans la corbeille et ne comptera plus dans les balances. Vous pourrez la restaurer."
+        libelleConfirmer="Supprimer"
+        libelleAnnuler="Garder l’opération"
+        onConfirmer={async () => {
+          if (cible?.sorte !== 'supprimer-operation') return;
+          await supprimerOperation(cible.operation.id, { versionAttendue: cible.operation.version });
+          toast.succes('Opération supprimée');
+        }}
+      />
+      <ConfirmerDialogue
+        ouvert={cible?.sorte === 'annuler-depot'}
+        onFermer={fermer}
+        titre="Annuler ce dépôt ?"
+        message="Il restera visible mais ne comptera plus dans les balances."
+        libelleConfirmer="Annuler le dépôt"
+        libelleAnnuler="Garder le dépôt"
+        justification={{ libelle: 'Motif de l’annulation', minimum: LONGUEUR_MIN_MOTIF }}
+        onConfirmer={async (motif) => {
+          if (cible?.sorte !== 'annuler-depot') return;
+          await annulerDepot(cible.depot.id, motif, { versionAttendue: cible.depot.version });
+          toast.succes('Dépôt annulé');
+        }}
+      />
+      <ConfirmerDialogue
+        ouvert={cible?.sorte === 'supprimer-depot'}
+        onFermer={fermer}
+        titre="Supprimer ce dépôt ?"
+        message="Il sera placé dans la corbeille et ne comptera plus dans les balances. Vous pourrez le restaurer."
+        libelleConfirmer="Supprimer"
+        libelleAnnuler="Garder le dépôt"
+        onConfirmer={async () => {
+          if (cible?.sorte !== 'supprimer-depot') return;
+          await supprimerDepot(cible.depot.id, { versionAttendue: cible.depot.version });
+          toast.succes('Dépôt supprimé');
+        }}
+      />
+    </>
+  );
+}
+
