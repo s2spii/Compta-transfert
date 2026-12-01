@@ -1,0 +1,105 @@
+# PLAN.md — Compta‑Transfert
+
+PWA offline‑first de suivi quotidien des transferts d'argent (Western Union, RIA, MoneyGram) réalisés en épicerie. Outil de **contrôle, rapprochement et alerte** — il ne remplace pas les systèmes des opérateurs.
+
+Décisions détaillées : [`DECISIONS.md`](DECISIONS.md).
+
+---
+
+## 1. Objectifs
+
+1. Connaître à tout instant la **balance due** à chaque opérateur et la balance globale, avec une traçabilité totale (chaque centime expliqué par une opération ou un dépôt).
+2. Saisir une opération en **moins de 10 secondes** sur mobile ou PC.
+3. **Rapprocher** chaque journée : balance calculée vs constatée, dépôts vs mouvements attendus, et **alerter** sur les incohérences, doublons, écarts.
+4. **Importer** les relevés CSV des opérateurs, quel que soit leur format, via des profils configurables sans réécriture du moteur.
+5. Fonctionner **sans Internet**, sans backend, avec sauvegarde/restauration complète et verrouillage optionnel.
+6. Préparer (sans l'implémenter) la synchronisation multi‑appareils, l'authentification et la sauvegarde cloud.
+
+## 2. Architecture
+
+```
+┌──────────────────────────── UI (React + Tailwind) ────────────────────────────┐
+│ pages/ : TableauDeBord · Operations · Journee · Balances · Depots · Imports    │
+│          Recherche · Audit · Corbeille · Parametres                            │
+│ ui/    : composants réutilisables (MontantInput, ConfirmDialog, Tableau, …)    │
+└───────────────┬──────────────────────────────┬────────────────────────────────┘
+                │ hooks useLiveQuery           │ actions
+┌───────────────▼───────────┐  ┌───────────────▼────────────┐  ┌──────────────┐
+│ donnees/ (Dexie)          │  │ import-csv/                │  │ export/      │
+│ repositories + audit      │  │ lecture → profil → règles  │  │ CSV · PDF    │
+│ + outbox synchro + backup │  │ → doublons → lot brouillon │  └──────────────┘
+└───────────────┬───────────┘  └───────────────┬────────────┘  ┌──────────────┐
+                │                              │               │ securite/    │
+┌───────────────▼──────────────────────────────▼────────────┐  │ PIN · AES    │
+│ domaine/ (TypeScript pur) : types, Zod, montants, dates,   │  └──────────────┘
+│ balances, journée, alertes, doublons                       │
+└────────────────────────────────────────────────────────────┘
+          IndexedDB (local)            Service Worker (Workbox) · Manifest
+```
+
+## 3. Découpage en sous‑agents
+
+> Le cahier des charges reçu était tronqué au début de la liste des sous‑agents : le découpage ci‑dessous est défini par l'orchestrateur. Chaque sous‑agent possède un **périmètre de fichiers exclusif** ; seuls les fichiers partagés listés comme tels peuvent être modifiés avec précaution. Les sous‑agents ne commitent pas : l'orchestrateur vérifie puis commite chaque lot.
+
+| # | Sous‑agent | Modèle | Lot | Périmètre (fichiers possédés) | Skills à utiliser |
+|---|---|---|---|---|---|
+| A | **socle-architecte** | opus | 1 | scaffolding, config, `src/domaine/**`, `src/donnees/**`, `src/export/**`, `src/ui/**`, shell/navigation, routes, PWA minimale | typescript-pro, test-driven-development, vercel-react-best-practices, frontend-design |
+| B | **ecrans-operations** | sonnet | 2 | `src/pages/TableauDeBord/**`, `src/pages/Operations/**`, `src/pages/Corbeille/**` | react-expert, vercel-react-best-practices, web-design-guidelines |
+| C | **ecrans-journee-balances** | sonnet | 2 | `src/pages/Journee/**`, `src/pages/Balances/**` | react-expert, dataviz, vercel-react-best-practices |
+| D | **import-csv** | opus | 2 | `src/import-csv/**`, `src/pages/Imports/**`, `docs/IMPORT_CSV.md`, `docs/samples/**` | typescript-pro, test-driven-development |
+| E | **depots-recherche-audit** | sonnet | 2 | `src/pages/Depots/**`, `src/pages/Recherche/**`, `src/pages/Audit/**` | react-expert, web-design-guidelines |
+| F | **pwa-securite-sauvegarde** | opus | 2 | `src/pwa/**`, `src/securite/**`, `src/pages/Parametres/**`, `src/pages/Verrouillage/**`, `public/**`, `vite.config.ts` (section PWA) | secure-code-guardian, test-driven-development |
+| G | **qa-e2e-accessibilite** | sonnet | 3 | `e2e/**`, `playwright.config.ts`, corrections mineures signalées | webapp-testing, playwright-expert, web-design-guidelines |
+| H | **revue-code** | opus | 3 | lecture seule → rapport | code-review / security-reviewer |
+
+## 4. Ordre d'exécution
+
+```
+Lot 0 (orchestrateur) : find-skills, PLAN.md, DECISIONS.md            ── séquentiel
+Lot 1 (A)             : socle complet + contrats + tests du domaine   ── séquentiel, bloquant
+Lot 2 (B, C, D, E, F) : modules fonctionnels                          ── en parallèle
+Lot 3 (G, H)          : E2E, accessibilité, responsive, offline, revue ── en parallèle
+Lot 4 (orchestrateur) : corrections, vérification finale, PR          ── séquentiel
+```
+
+Après chaque lot : `npm run typecheck`, `npm run lint`, `npm test`, `npm run build`, contrôle responsive / offline, mise à jour de ce fichier, commit.
+
+## 5. Critères d'acceptation
+
+### Fonctionnels
+- [ ] Tableau de bord : date du jour, solde global, balances WU/RIA/MG, envois et réceptions du jour (nombre + montant), dépôts du jour, écarts, alertes (5 types minimum), accès rapides.
+- [ ] Opérations : création, modification, annulation (motif), suppression logique → corbeille → restauration ; confirmation avant toute action destructive ; audit de chaque action.
+- [ ] Balance initiale 0 ; ENVOI +, RÉCEPTION − ; frais séparés et configurables ; dépôts selon paramètre ; `journalBalance()` explique chaque variation.
+- [ ] Balances : courante par opérateur et globale, historique chronologique, graphique jour/semaine/mois, détail des mouvements, filtres (date, opérateur, type, montant, référence, statut), export CSV et PDF, saisie de balance constatée, calcul d'écart.
+- [ ] Journée : récap par opérateur, ouverture / clôture calculée / constatée, dépôts, écart, liste modifiable, clôture, réouverture justifiée, comparaison J‑1 / S‑1 / M‑1, export CSV/PDF.
+- [ ] Dépôts : saisie complète, répartition multi‑opérateurs, pièce jointe image/PDF, comparaison aux mouvements attendus, écarts.
+- [ ] Import CSV : glisser‑déposer, aperçu, détection séparateur + encodage, mapping, profils réutilisables, validation, rapport, brouillon → validation, annulation complète d'un lot, échantillons dans `docs/samples/`, guide d'ajout de format.
+- [ ] Recherche globale + filtres combinables + pagination performante ; journal d'audit consultable ; corbeille.
+### Techniques
+- [ ] Fonctionne hors‑ligne après le premier chargement (rechargement compris) ; installable (manifest valide, icônes).
+- [ ] Sauvegarde JSON/ZIP, chiffrée optionnelle ; restauration validée.
+- [ ] Verrouillage PIN optionnel.
+- [ ] Typecheck strict sans erreur, lint propre, tests unitaires/intégration verts, build OK, E2E essentiels verts.
+- [ ] Aucune violation axe‑core critique/sérieuse sur les écrans principaux ; rendu correct à 390 px et 1280 px.
+
+## 6. Risques et parades
+
+| Risque | Impact | Parade |
+|---|---|---|
+| Formats CSV réels inconnus | Import inutilisable tel quel | Moteur piloté par profils + mapping UI ; échantillons à fournir dans `docs/samples/` |
+| Perte de données IndexedDB (nettoyage navigateur, changement d'appareil) | Critique | `storage.persist()`, instantanés locaux, rappel d'export, sauvegarde ZIP |
+| Erreurs d'arrondi | Balances fausses | Centimes entiers partout |
+| Règle « dépôts / frais » différente de la réalité de l'épicerie | Balance mal interprétée | Paramètres `depotsReduisentBalance`, `fraisDansBalance` + documentation |
+| Conflits entre sous‑agents parallèles | Régressions | Périmètres de fichiers disjoints, contrats figés au lot 1, commits par l'orchestrateur |
+| SW servant une version obsolète | Bugs persistants | `registerType: 'prompt'` + invite de mise à jour |
+| PIN perçu comme chiffrement | Fausse sécurité | Documentation explicite ; sauvegardes chiffrées séparément |
+
+## 7. État d'avancement
+
+| Lot | Statut | Notes |
+|---|---|---|
+| 0 — Cadrage | ✅ Terminé | `find-skills` exécuté (registre bloqué → packs GitHub installés), PLAN.md, DECISIONS.md |
+| 1 — Socle | ⏳ En cours | |
+| 2 — Modules | ⬜ À faire | |
+| 3 — QA / revue | ⬜ À faire | |
+| 4 — Finalisation | ⬜ À faire | |

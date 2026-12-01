@@ -1,0 +1,243 @@
+# DECISIONS.md — Journal des décisions techniques
+
+Ce document consigne les choix structurants de l'application **Compta‑Transfert** (suivi des transferts Western Union, RIA, MoneyGram en épicerie). Chaque décision indique son statut et peut être révisée : toute modification doit être datée et justifiée ici.
+
+Légende des statuts : ✅ adoptée · 🔁 valeur par défaut modifiable dans *Paramètres* · ⏳ à confirmer avec l'utilisateur.
+
+---
+
+## D‑00 — Recherche de skills (`find-skills`)
+
+- **Date** : 2026‑12‑01
+- `npx skills find …` a été lancé pour : `pwa offline`, `dexie indexeddb`, `csv import`, `vite react typescript`, `tailwind`, `vitest`, `playwright`. **Aucun résultat** : l'API de recherche `skills.sh` est bloquée par le proxy réseau de l'environnement (HTTP 403), la recherche par mot‑clé est donc indisponible.
+- Contournement : les dépôts GitHub de référence cités par le skill (`vercel-labs/agent-skills`, `anthropics/skills`) restent accessibles via `npx skills add <dépôt> --list`. Skills **installés dans le projet** (`.claude/skills/`, verrouillés dans `skills-lock.json`) après revue de leur contenu :
+  | Skill | Source | Usage |
+  |---|---|---|
+  | `vercel-react-best-practices` | vercel-labs/agent-skills | Règles de performance React (re‑rendus, bundle, dérivations) |
+  | `web-design-guidelines` | vercel-labs/agent-skills | Audit UI / accessibilité / UX |
+  | `webapp-testing` | anthropics/skills | Pilotage Playwright, captures, logs navigateur |
+- Skills déjà disponibles dans l'environnement et utilisés par domaine : `frontend-design` (direction visuelle), `dataviz` (graphiques), `fullstack-dev-skills:typescript-pro`, `react-expert`, `playwright-expert`, `test-master`, `secure-code-guardian`, `superpowers:test-driven-development`.
+- **Domaines sans skill dédié trouvé** : PWA/Service Worker, Dexie/IndexedDB, import CSV, chiffrement WebCrypto. Décision : implémentation selon les bonnes pratiques documentées (Workbox via `vite-plugin-pwa`, Dexie 4 + `useLiveQuery`, PapaParse, WebCrypto PBKDF2/AES‑GCM).
+
+## D‑01 — Stack ✅
+
+| Besoin | Choix | Raison |
+|---|---|---|
+| Build / dev | **Vite** + **React** + **TypeScript** (strict) | SPA légère, pas de SSR utile pour une app offline‑first |
+| Styles | **Tailwind CSS v4** (`@tailwindcss/vite`) | Rapidité, cohérence, responsive |
+| Routage | **react-router** (mode navigateur, fallback `index.html` côté SW) | Standard, URLs partageables |
+| Stockage | **IndexedDB via Dexie 4** + `dexie-react-hooks` (`useLiveQuery`) | Local‑first, réactif, transactions |
+| Validation | **Zod** | Schémas partagés UI / import / restauration |
+| Graphiques | **Recharts** | Simple, responsive |
+| CSV | **PapaParse** + couche maison (encodage, mapping, règles) | Parseur éprouvé, streaming, détection séparateur |
+| PDF | **jsPDF** + **jspdf-autotable** | Génération 100 % locale |
+| Sauvegarde ZIP | **JSZip** | Inclut les pièces jointes |
+| PWA | **vite-plugin-pwa** (Workbox, `registerType: 'prompt'`) | Manifest + SW + précache |
+| Tests | **Vitest** + Testing Library + `fake-indexeddb` ; **Playwright** (version alignée sur le Chromium préinstallé) + `@axe-core/playwright` | Unitaires, intégration, E2E, accessibilité |
+
+Pas de backend au premier lancement. Versions exactes : voir `package.json` (le sous‑agent socle choisit des versions mutuellement compatibles ; en cas d'incompatibilité TypeScript 7 / outillage, repli sur TypeScript 5.x).
+
+## D‑02 — Architecture en couches ✅
+
+```
+src/
+  domaine/        Cœur métier PUR (aucun import React/Dexie) : types, schémas Zod,
+                  montants, dates, calculs de balance, journée, alertes, doublons.
+  donnees/        Persistance Dexie : schéma, dépôts (repositories), audit, outbox de synchro,
+                  sauvegarde/restauration. Seule couche qui touche IndexedDB.
+  import-csv/     Lecture (encodage, séparateur), profils, mapping, règles de validation,
+                  moteur d'import. Indépendant de l'UI.
+  export/         Export CSV / PDF génériques.
+  securite/       PIN, chiffrement des sauvegardes.
+  ui/             Composants réutilisables (boutons, champs, dialogues, tableaux…).
+  pages/          Écrans (un dossier par écran).
+  pwa/            Enregistrement du SW, invite de mise à jour, persistance du stockage.
+```
+
+Règle : `pages → ui/donnees/domaine`, `donnees → domaine`, `domaine → rien`. Cette séparation permet d'ajouter plus tard un backend (synchro, auth, cloud) en remplaçant/complétant `donnees/` sans toucher au cœur métier.
+
+## D‑03 — Montants en centimes entiers ✅
+
+- Tous les montants sont stockés en **centimes (entiers)** : champs suffixés `…Centimes`. Aucun flottant n'est utilisé pour les calculs.
+- Conversion saisie → centimes via `parserMontant("1 234,56")` (accepte `,` ou `.` décimal, espaces/espaces insécables comme séparateurs de milliers, symbole €). Arrondi au centime le plus proche (demi vers le haut) uniquement à la conversion.
+- Affichage via `Intl.NumberFormat('fr-FR', { style: 'currency', currency })`.
+
+## D‑04 — Modèle de données ✅
+
+Tous les enregistrements métier partagent des **métadonnées de synchronisation** :
+
+```ts
+interface MetaEnregistrement {
+  id: string;            // UUID v4 (crypto.randomUUID)
+  creeLe: string;        // ISO 8601
+  modifieLe: string;     // ISO 8601
+  creePar: string;       // nom du poste / utilisateur (Paramètres)
+  modifiePar: string;
+  version: number;       // incrémentée à chaque écriture (synchro future, détection de conflits)
+  supprimeLe: string | null; // suppression logique (corbeille)
+  supprimePar: string | null;
+}
+```
+
+### Operation
+| Champ | Type | Règle |
+|---|---|---|
+| `dateHeure` | ISO 8601 | obligatoire |
+| `jour` | `YYYY-MM-DD` | jour local dérivé de `dateHeure`, indexé |
+| `operateur` | `'WU' \| 'RIA' \| 'MG'` | obligatoire |
+| `type` | `'ENVOI' \| 'RECEPTION'` | obligatoire (RECEPTION = réception / retrait) |
+| `montantCentimes` | entier > 0 | montant principal, hors frais |
+| `devise` | code ISO 4217 | défaut `EUR` |
+| `fraisCentimes` | entier ≥ 0 | frais payés par le client, séparés du principal |
+| `commissionCentimes` | entier ≥ 0 | part de l'agent (si connue) |
+| `reference` | texte optionnel | n° de transaction |
+| `mtcn` | texte optionnel | MTCN / référence opérateur |
+| `client` | texte optionnel | nom ou identifiant client |
+| `statut` | `'brouillon' \| 'validee' \| 'annulee'` | seules les `validee` comptent |
+| `motifAnnulation` | texte | obligatoire si `annulee` |
+| `commentaire` | texte optionnel | |
+| `importId`, `ligneImport` | optionnels | traçabilité import |
+| `empreinte` | texte | clé de détection de doublons |
+
+### Depot (dépôt en banque)
+`dateHeure`, `jour`, `montantCentimes`, `devise`, `repartition: { operateur, montantCentimes }[]` (somme = montant, au moins une ligne), `reference?`, `banque?`, `compteMasque?` (uniquement les 4 derniers caractères, ex. `•••• 1234`), `commentaire?`, `pieceJointeId?`, `statut: 'valide' | 'annule'`, `motifAnnulation?`.
+
+### PieceJointe
+`id`, `nom`, `typeMime` (`image/*` ou `application/pdf`), `tailleOctets` (≤ 10 Mo), `contenu: Blob`, `creeLe`.
+
+### Journee (clé = `jour`)
+`statut: 'ouverte' | 'cloturee'`, `balancesConstatees: Partial<Record<Operateur, centimes>>`, `commentaire?`, `clotureeLe?`, `clotureePar?`, `historique: { action: 'cloture' | 'reouverture' | 'saisie_constatee', le, par, justification? }[]`, `modifieLe`, `version`.
+
+### ImportLot
+`id`, `nomFichier`, `tailleOctets`, `empreinteFichier` (SHA‑256), `profilId`, `importeLe`, `poste`, `statut: 'brouillon' | 'valide' | 'annule'`, `rapport: { total, importees, ignorees, erreurs, doublons, lignes: { numero, statut: 'importee' | 'ignoree' | 'erreur' | 'doublon', messages: string[], correction?: string }[] }`.
+
+### ProfilImport
+Voir D‑09.
+
+### AuditEntree (append‑only, jamais modifiée ni supprimée)
+`id`, `horodatage`, `poste`, `action` (`creation`, `modification`, `validation`, `annulation`, `suppression`, `restauration`, `purge`, `import`, `validation_import`, `annulation_import`, `export`, `cloture`, `reouverture`, `saisie_constatee`, `parametres`, `sauvegarde`, `restauration_sauvegarde`, `verrouillage`), `entite` (`operation`, `depot`, `journee`, `import`, `profil_import`, `parametres`, `systeme`), `entiteId?`, `resume` (phrase lisible en français), `avant?`, `apres?`.
+
+### OutboxSynchro (préparation synchro multi‑appareils)
+`id` (auto‑incrément), `entite`, `entiteId`, `action` (`upsert` | `delete`), `horodatage`, `version`. Alimentée par chaque écriture des repositories ; **aucun consommateur** tant qu'il n'y a pas de backend.
+
+### Parametres (enregistrement unique, clé `'parametres'`)
+Voir D‑06 pour les valeurs par défaut.
+
+## D‑05 — Règles de calcul de la balance ✅
+
+1. Balance initiale de chaque opérateur : **0 €**.
+2. Seules les opérations `statut = 'validee'`, non supprimées (`supprimeLe = null`) et en devise `EUR` sont comptées. Les autres devises déclenchent une alerte « devise non gérée » et sont exclues (⏳ à confirmer si l'utilisateur traite d'autres devises).
+3. **ENVOI** : balance due `+= montantCentimes + partFrais`.
+4. **RÉCEPTION / RETRAIT** : balance due `-= montantCentimes`.
+5. `partFrais` dépend du paramètre par opérateur `fraisDansBalance` 🔁 :
+   - `'aucun'` (défaut) : 0 — les frais sont suivis à part, la balance ne reflète que le principal (conforme au cahier des charges) ;
+   - `'frais'` : `fraisCentimes` ;
+   - `'frais_moins_commission'` : `fraisCentimes − commissionCentimes`.
+6. **Dépôts en banque** : si `depotsReduisentBalance = true` 🔁 (défaut), chaque ligne de répartition d'un dépôt `valide` non supprimé diminue la balance de l'opérateur concerné (le dépôt règle la dette envers l'opérateur). Si `false`, les dépôts sont suivis séparément et comparés aux mouvements attendus sans modifier la balance.
+7. La balance peut être négative.
+8. **Traçabilité** : la fonction `journalBalance()` produit la liste chronologique des mouvements `{ horodatage, source: 'operation' | 'depot', sourceId, operateur, variationCentimes, balanceApresCentimes, balanceGlobaleApresCentimes }` ; toute balance affichée est la somme exacte de ces mouvements.
+9. Balance globale = somme des balances des trois opérateurs.
+
+### Journée
+- **Ouverture** (par opérateur) = balance calculée à la fin du jour précédent (cumul de tous les mouvements antérieurs au jour).
+- **Clôture calculée** = ouverture + envois − réceptions − dépôts (selon D‑05.6).
+- **Constatée** = saisie manuelle de fin de journée (par opérateur, optionnelle).
+- **Écart** = constatée − calculée. Alerte si `|écart| > toleranceEcartCentimes`.
+- Une journée **clôturée** est en lecture seule : aucune création/modification/suppression d'opération ou de dépôt datée de ce jour. **Réouverture** possible avec justification obligatoire (≥ 10 caractères), tracée dans `historique` et dans l'audit.
+- Comparaisons : veille, même jour semaine précédente (J‑7), même jour mois précédent (M‑1).
+
+## D‑06 — Paramètres par défaut 🔁
+
+| Paramètre | Défaut |
+|---|---|
+| `nomPoste` | `Caisse 1` |
+| `deviseParDefaut` | `EUR` |
+| `fraisDansBalance` | `{ WU: 'aucun', RIA: 'aucun', MG: 'aucun' }` |
+| `depotsReduisentBalance` | `true` |
+| `seuilMontantInhabituelCentimes` | 300 000 (3 000 €) |
+| `seuilSoldeNegatifCentimes` | 100 000 (alerte si balance < −1 000 €) |
+| `toleranceEcartCentimes` | 100 (1 €) |
+| `fenetreDoublonMinutes` | 10 |
+| `verrouillage` | désactivé ; délai d'inactivité 10 min quand activé |
+| `rappelSauvegardeJours` | 7 |
+
+## D‑07 — Alertes ✅
+
+Produites par une fonction pure `detecterAlertes(contexte)` → `{ id, niveau: 'info' | 'attention' | 'critique', type, message, lien? }[]` :
+
+| Type | Condition |
+|---|---|
+| `operation_incoherente` | montant ≤ 0, montant > seuil inhabituel, date dans le futur, frais > montant, devise ≠ EUR, brouillon de plus de 24 h |
+| `solde_negatif` | balance d'un opérateur < −seuil |
+| `ecart_rapprochement` | \|constatée − calculée\| > tolérance pour une journée |
+| `import_erreurs` | lot d'import contenant des lignes en erreur, ou lot resté en brouillon |
+| `doublon_potentiel` | voir D‑08 |
+| `journee_non_cloturee` | journée passée avec opérations mais non clôturée |
+| `sauvegarde_ancienne` | dernière sauvegarde > `rappelSauvegardeJours` |
+
+## D‑08 — Doublons ✅
+
+- **Doublon fort** : même opérateur + même `mtcn` (ou même `reference` si pas de MTCN), normalisés (majuscules, sans espaces ni tirets).
+- **Doublon probable** : même opérateur, même type, même montant, écart d'horodatage ≤ `fenetreDoublonMinutes`.
+- `empreinte = operateur|type|montantCentimes|jour|refNormalisee`. À l'import, un doublon fort est **ignoré par défaut** (l'utilisateur peut forcer l'import) ; un doublon probable est importé en brouillon avec avertissement.
+
+## D‑09 — Import CSV : architecture évolutive ✅
+
+Pipeline en étapes indépendantes et testables :
+
+```
+Fichier → [1] lecture octets → [2] détection encodage (BOM, UTF‑8 strict, repli windows‑1252)
+        → [3] détection séparateur (, ; \t |) → [4] parsing PapaParse
+        → [5] application du ProfilImport (mapping colonnes → champs, conversions)
+        → [6] validation (règles séparées, Zod) → [7] détection doublons
+        → [8] aperçu + rapport → [9] écriture en BROUILLON (lot) → [10] validation définitive ou annulation du lot
+```
+
+- **ProfilImport** (stocké en base, exportable/importable en JSON) : `nom`, `operateur` (fixe) ou colonne opérateur, `encodage` (`auto` | `utf-8` | `windows-1252` | `iso-8859-1` | `utf-16le`), `separateur` (`auto` | `,` | `;` | `\t` | `|`), `lignesAIgnorer`, `aEntete`, `mapping: Partial<Record<ChampImport, string>>` (nom de colonne ou index), `formatDate` (ex. `dd/MM/yyyy HH:mm`), `separateurDecimal`, `valeursType: { ENVOI: string[], RECEPTION: string[] }`, `typeSelonSigne` (montant négatif ⇒ réception), `valeursOperateur?`, `valeursParDefaut`, `version`.
+- **Ajouter un nouveau format** = créer un profil (via l'UI ou un fichier `src/import-csv/profils/predefinis/*.ts`) + déposer un échantillon anonymisé dans `docs/samples/` + un test de non‑régression. **Aucune modification du moteur.** Guide : `docs/IMPORT_CSV.md`.
+- Les **règles de validation** sont des fonctions pures déclarées dans `src/import-csv/validation/regles.ts` (une règle = `{ code, message, verifier(ligne, contexte) }`), activables/désactivables.
+- Format réel des opérateurs : ⏳ **inconnu** — les profils livrés sont des *gabarits génériques* à ajuster dès réception des fichiers réels.
+
+## D‑10 — Format des exports CSV ✅
+
+- Séparateur `;`, encodage UTF‑8 **avec BOM** (ouverture correcte dans Excel FR), décimales à la virgule, dates `JJ/MM/AAAA HH:mm`, en‑têtes en français. Protection contre l'injection de formules (préfixe `'` pour les cellules commençant par `=`, `+`, `-`, `@`, tabulation ou retour chariot) sauf montants numériques.
+- Chaque export est tracé dans l'audit.
+
+## D‑11 — Offline‑first & PWA ✅
+
+- Données métier exclusivement dans IndexedDB ; `navigator.storage.persist()` demandé au premier lancement.
+- Service Worker Workbox : précache de l'app shell et des assets ; `navigateFallback: index.html` ; page `offline.html` pour toute ressource non disponible.
+- Mise à jour : invite « Nouvelle version disponible » (pas de rechargement forcé pendant une saisie).
+- Prévention de la perte de données : brouillons de formulaires sauvegardés automatiquement (debounce) ; `beforeunload` si un formulaire est modifié et non enregistré ; écritures Dexie transactionnelles.
+- Sauvegarde complète : export **JSON** (données) ou **ZIP** (données + pièces jointes), optionnellement **chiffré** (AES‑GCM 256, clé dérivée PBKDF2‑SHA‑256, 310 000 itérations, sel et IV aléatoires). Restauration avec validation Zod et aperçu avant remplacement.
+- Sauvegarde automatique locale : instantané quotidien conservé dans IndexedDB (7 derniers) + rappel d'export externe.
+
+## D‑12 — Sécurité & confidentialité ✅
+
+- Aucune donnée n'est transmise à un service externe ; aucune télémétrie ; aucune police ou script tiers chargé depuis un CDN.
+- Numéro de compte bancaire : seuls les 4 derniers caractères sont stockés (`compteMasque`).
+- Verrouillage local optionnel par **code PIN** (4 à 8 chiffres) : hachage PBKDF2 + sel, jamais stocké en clair ; verrouillage après inactivité ; 5 essais puis temporisation progressive. Biométrie (WebAuthn) : ⏳ évolution future, hors périmètre initial.
+- Le PIN est une protection d'usage (accès au poste), **pas** un chiffrement des données au repos : documenté dans l'aide.
+- En‑têtes recommandés pour l'hébergement (`public/_headers`) : CSP stricte (`default-src 'self'`), `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, `frame-ancestors 'none'`. CSP aussi en `<meta>` dans `index.html`.
+- React échappe le contenu ; interdiction de `dangerouslySetInnerHTML`. Toutes les entrées (formulaires, CSV, restauration) passent par Zod.
+- CSRF : sans objet tant qu'il n'y a pas de backend ; à traiter (jetons + SameSite) lors de l'ajout d'une API.
+
+## D‑13 — Interface ✅
+
+- 100 % français, `lang="fr"`, formats `fr-FR`.
+- Mobile : barre de navigation basse (Accueil, Journée, **+ Saisie**, Balances, Plus) ; PC : barre latérale.
+- Saisie rapide : formulaire d'opération en un écran, pavé numérique mobile (`inputmode="decimal"`), opérateur et type en gros boutons, raccourci clavier `N` (nouvelle opération) sur PC.
+- Accessibilité : cibles ≥ 44 px, contraste AA, focus visible, libellés explicites, annonces `aria-live` pour les confirmations, navigation clavier complète, support `prefers-reduced-motion` et mode sombre.
+- Couleurs d'opérateurs neutres (pas de logos ni chartes graphiques des marques).
+
+## D‑14 — Stratégie de tests ✅
+
+- **Unitaires** (Vitest) : tout `domaine/` et `import-csv/` en TDD — montants, balances, journée, alertes, doublons, encodage, séparateur, mapping, règles.
+- **Intégration** (Vitest + `fake-indexeddb`) : repositories, audit, corbeille, clôture/réouverture, import brouillon → validation → annulation, sauvegarde/restauration.
+- **Composants** (Testing Library) : formulaires clés.
+- **E2E** (Playwright, Chromium préinstallé) : saisie d'opération → balance, clôture de journée, import CSV d'un échantillon, fonctionnement hors‑ligne après premier chargement, audit axe‑core sur les écrans principaux, rendus mobile (390 px) et PC (1280 px).
+
+## D‑15 — Organisation du travail ✅
+
+- L'orchestrateur rédige le plan, délègue par lots à des sous‑agents à **périmètre de fichiers disjoint**, vérifie (build, tests, lint) puis **commite lui‑même** après chaque lot. Les sous‑agents ne commitent pas.
+- Le cahier des charges reçu était tronqué à la section « Organisation par sous‑agents » ; le découpage en sous‑agents est donc défini par l'orchestrateur (voir `PLAN.md`).
