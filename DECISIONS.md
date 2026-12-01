@@ -241,3 +241,10 @@ Fichier → [1] lecture octets → [2] détection encodage (BOM, UTF‑8 strict,
 
 - L'orchestrateur rédige le plan, délègue par lots à des sous‑agents à **périmètre de fichiers disjoint**, vérifie (build, tests, lint) puis **commite lui‑même** après chaque lot. Les sous‑agents ne commitent pas.
 - Le cahier des charges reçu était tronqué à la section « Organisation par sous‑agents » ; le découpage en sous‑agents est donc défini par l'orchestrateur (voir `PLAN.md`).
+
+## D‑16 — Restauration de sauvegarde et PIN ✅ (lot 2F)
+
+- Le **code PIN est propre à chaque appareil** : il n'est jamais inclus dans une sauvegarde et une restauration ne le modifie pas (une sauvegarde transportée sur un autre appareil ne déverrouille rien et ne verrouille pas l'appareil cible).
+- La restauration **remplace toutes les données métier** dans une transaction unique (tout ou rien) mais **conserve les instantanés locaux**, dont un instantané « avant restauration » créé automatiquement : une restauration malencontreuse reste réversible.
+- Instantanés locaux : un par jour (au démarrage si le dernier a plus de 24 h), 7 conservés, sans pièces jointes (taille maîtrisée) ; les pièces jointes ne sont protégées que par les exports ZIP.
+- La protection `beforeunload` n'est armée que pendant une écriture IndexedDB en cours (middleware Dexie), pour ne pas importuner l'utilisateur à chaque fermeture.

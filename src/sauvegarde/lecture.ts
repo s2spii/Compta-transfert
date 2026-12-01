@@ -1,0 +1,306 @@
+/**
+ * Lecture et validation d'un fichier de sauvegarde (JSON, ZIP ou chiffré).
+ *
+ * Toute donnée lue est validée par les schémas Zod du domaine, enregistrement par
+ * enregistrement ; un fichier invalide, tronqué ou d'une version de format inconnue est refusé
+ * avec un message clair, SANS rien modifier en base.
+ */
+import { z } from 'zod';
+import { db } from '@/donnees/db';
+import { ErreurValidation, type ProblemeValidation } from '@/donnees/erreurs';
+import { fusionnerParametres } from '@/domaine/parametres';
+import {
+  messagesErreurZod,
+  schemaAuditEntree,
+  schemaDateHeure,
+  schemaDepot,
+  schemaImportLot,
+  schemaJournee,
+  schemaOperation,
+  schemaOutboxSynchro,
+  schemaPieceJointe,
+  schemaProfilImport,
+} from '@/domaine/schemas';
+import type { Parametres, PieceJointe } from '@/domaine/types';
+import { depuisBase64 } from '@/securite/base64';
+import { dechiffrer, estEnveloppeChiffree, lireEnveloppe, type EnveloppeChiffree } from '@/securite/chiffrement';
+import {
+  FICHIER_DONNEES_ZIP,
+  FORMAT_SAUVEGARDE,
+  LIBELLES_TABLES,
+  TABLES_SAUVEGARDEES,
+  VERSION_FORMAT_SAUVEGARDE,
+  type DonneesTables,
+  type MetaSauvegarde,
+  type SauvegardeValidee,
+  type TableSauvegardee,
+} from './format';
+
+export type FichierSauvegarde = { chiffre: true; enveloppe: EnveloppeChiffree } | { chiffre: false; sauvegarde: SauvegardeValidee };
+
+/** Nombre maximal de problèmes détaillés dans le message d'erreur. */
+const PROBLEMES_AFFICHES = 6;
+
+const SIGNATURE_ZIP = [0x50, 0x4b, 0x03, 0x04] as const;
+
+const schemaMeta = z.object({
+  format: z.literal(FORMAT_SAUVEGARDE),
+  versionFormat: z.int().positive(),
+  versionSchema: z.int().positive(),
+  versionApp: z.string().max(50),
+  creeLe: schemaDateHeure,
+  poste: z.string().max(100),
+  piecesJointes: z.enum(['integrees', 'fichiers', 'exclues']),
+  compteurs: z.record(z.enum(TABLES_SAUVEGARDEES as [TableSauvegardee, ...TableSauvegardee[]]), z.int().nonnegative()),
+});
+
+const schemaPieceSerialisee = schemaPieceJointe.omit({ contenu: true }).extend({
+  contenuBase64: z.string().optional(),
+  fichier: z.string().max(400).optional(),
+});
+
+/** Schéma de validation de chaque table (sauf pièces jointes et paramètres, traités à part). */
+const SCHEMAS: { [T in Exclude<TableSauvegardee, 'piecesJointes' | 'parametres'>]: z.ZodType<DonneesTables[T][number]> } = {
+  operations: schemaOperation,
+  depots: schemaDepot,
+  journees: schemaJournee,
+  importLots: schemaImportLot,
+  profilsImport: schemaProfilImport,
+  audit: schemaAuditEntree,
+  outbox: schemaOutboxSynchro,
+};
+
+/** Clé primaire de chaque table (contrôle d'unicité). */
+const CLES: Record<TableSauvegardee, string> = {
+  operations: 'id',
+  depots: 'id',
+  piecesJointes: 'id',
+  journees: 'jour',
+  importLots: 'id',
+  profilsImport: 'id',
+  audit: 'id',
+  outbox: 'id',
+  parametres: 'cle',
+};
+
+type LecteurFichier = (chemin: string) => Promise<Uint8Array<ArrayBuffer> | null>;
+
+function estObjet(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function illisible(): ErreurValidation {
+  return new ErreurValidation('Fichier illisible : ce n’est ni une sauvegarde JSON ni une archive ZIP de Compta-Transfert.');
+}
+
+function analyserJson(octets: Uint8Array): unknown {
+  let texte: string;
+  try {
+    texte = new TextDecoder('utf-8', { fatal: true }).decode(octets);
+  } catch {
+    throw illisible();
+  }
+  try {
+    return JSON.parse(texte.replace(/^\uFEFF/, '')) as unknown;
+  } catch {
+    throw illisible();
+  }
+}
+
+function estZip(octets: Uint8Array): boolean {
+  return SIGNATURE_ZIP.every((o, i) => octets[i] === o);
+}
+
+function verifierEntete(brut: unknown): MetaSauvegarde {
+  const meta = estObjet(brut) ? brut.meta : undefined;
+  if (!estObjet(meta) || meta.format !== FORMAT_SAUVEGARDE) {
+    throw new ErreurValidation('Ce fichier n’est pas une sauvegarde Compta-Transfert.');
+  }
+  const { versionFormat, versionSchema } = meta;
+  if (typeof versionFormat === 'number' && versionFormat > VERSION_FORMAT_SAUVEGARDE) {
+    throw new ErreurValidation(
+      `Sauvegarde au format version ${versionFormat}, plus récent que cette application (version ${VERSION_FORMAT_SAUVEGARDE}) : mettez l’application à jour avant de restaurer.`,
+    );
+  }
+  if (typeof versionSchema === 'number' && versionSchema > db.verno) {
+    throw new ErreurValidation(
+      `Sauvegarde produite avec une base de données plus récente (version ${versionSchema}) : mettez l’application à jour avant de restaurer.`,
+    );
+  }
+  const resultat = schemaMeta.safeParse(meta);
+  if (!resultat.success) {
+    throw new ErreurValidation(`En-tête de sauvegarde invalide : ${messagesErreurZod(resultat.error).slice(0, 3).join(' ; ')}`);
+  }
+  return resultat.data;
+}
+
+function lever(problemes: ProblemeValidation[]): never {
+  const affiches = problemes.slice(0, PROBLEMES_AFFICHES);
+  if (problemes.length > PROBLEMES_AFFICHES) {
+    affiches.push({ chemin: '', message: `… et ${problemes.length - PROBLEMES_AFFICHES} autre(s) problème(s).` });
+  }
+  throw new ErreurValidation(affiches);
+}
+
+async function reconstituerPiece(
+  brut: unknown,
+  numero: number,
+  lireFichier: LecteurFichier | undefined,
+  problemes: ProblemeValidation[],
+): Promise<PieceJointe | null> {
+  const prefixe = `Pièce jointe n° ${numero}`;
+  const serialisee = schemaPieceSerialisee.safeParse(brut);
+  if (!serialisee.success) {
+    problemes.push({ chemin: '', message: `${prefixe} : ${messagesErreurZod(serialisee.error)[0] ?? 'invalide'}` });
+    return null;
+  }
+  const { contenuBase64, fichier, ...meta } = serialisee.data;
+  let octets: Uint8Array<ArrayBuffer> | null;
+  if (contenuBase64 !== undefined) {
+    try {
+      octets = depuisBase64(contenuBase64);
+    } catch {
+      problemes.push({ chemin: '', message: `${prefixe} (« ${meta.nom} ») : contenu illisible.` });
+      return null;
+    }
+  } else if (fichier !== undefined && lireFichier) {
+    octets = await lireFichier(fichier);
+    if (!octets) {
+      problemes.push({ chemin: '', message: `${prefixe} (« ${meta.nom} ») : fichier « ${fichier} » absent de l’archive.` });
+      return null;
+    }
+  } else {
+    problemes.push({ chemin: '', message: `${prefixe} (« ${meta.nom} ») : contenu absent du fichier.` });
+    return null;
+  }
+  if (octets.length !== meta.tailleOctets) {
+    problemes.push({ chemin: '', message: `${prefixe} (« ${meta.nom} ») : taille incohérente, fichier altéré.` });
+    return null;
+  }
+  const piece = schemaPieceJointe.safeParse({ ...meta, contenu: new Blob([octets], { type: meta.typeMime }) });
+  if (!piece.success) {
+    problemes.push({ chemin: '', message: `${prefixe} : ${messagesErreurZod(piece.error)[0] ?? 'invalide'}` });
+    return null;
+  }
+  return piece.data;
+}
+
+/**
+ * Valide un document de sauvegarde déjà analysé (objet JSON). `lireFichier` fournit le contenu
+ * des pièces jointes d'une archive ZIP.
+ */
+export async function validerSauvegarde(brut: unknown, lireFichier?: LecteurFichier): Promise<SauvegardeValidee> {
+  const meta = verifierEntete(brut);
+  const tablesBrutes = (brut as { tables?: unknown }).tables;
+  if (!estObjet(tablesBrutes)) throw new ErreurValidation('Sauvegarde invalide : aucune table de données.');
+
+  const problemes: ProblemeValidation[] = [];
+  const tables = {} as DonneesTables;
+
+  for (const t of TABLES_SAUVEGARDEES) {
+    const liste = tablesBrutes[t] ?? [];
+    if (!Array.isArray(liste)) {
+      problemes.push({ chemin: t, message: `${LIBELLES_TABLES[t]} : liste attendue.` });
+      continue;
+    }
+    if (liste.length !== meta.compteurs[t]) {
+      problemes.push({
+        chemin: t,
+        message: `Sauvegarde incomplète : ${LIBELLES_TABLES[t].toLowerCase()} — ${liste.length} enregistrement(s) trouvé(s) au lieu de ${meta.compteurs[t]}. Le fichier est peut-être tronqué.`,
+      });
+      continue;
+    }
+
+    if (t === 'piecesJointes') {
+      const pieces: PieceJointe[] = [];
+      for (const [i, element] of (liste as unknown[]).entries()) {
+        const piece = await reconstituerPiece(element, i + 1, lireFichier, problemes);
+        if (piece) pieces.push(piece);
+      }
+      tables.piecesJointes = pieces;
+    } else if (t === 'parametres') {
+      if (liste.length > 1) problemes.push({ chemin: t, message: 'Paramètres : un seul enregistrement attendu.' });
+      const parametres: Parametres[] = [];
+      for (const element of liste as unknown[]) {
+        if (!estObjet(element) || element.cle !== 'parametres') problemes.push({ chemin: t, message: 'Paramètres : enregistrement invalide.' });
+        // Fusion tolérante : chaque champ est validé (Zod) et complété par sa valeur par défaut.
+        else parametres.push(fusionnerParametres(element));
+      }
+      tables.parametres = parametres;
+    } else {
+      const schema = SCHEMAS[t] as z.ZodType;
+      const valides: unknown[] = [];
+      for (const [i, element] of (liste as unknown[]).entries()) {
+        const resultat = schema.safeParse(element);
+        if (resultat.success) valides.push(resultat.data);
+        else {
+          for (const message of messagesErreurZod(resultat.error).slice(0, 2)) {
+            problemes.push({ chemin: t, message: `${LIBELLES_TABLES[t]}, enregistrement n° ${i + 1} : ${message}` });
+          }
+        }
+      }
+      (tables as unknown as Record<string, unknown[]>)[t] = valides;
+    }
+  }
+  if (problemes.length > 0) lever(problemes);
+
+  for (const t of TABLES_SAUVEGARDEES) {
+    const cles = (tables[t] as unknown as Record<string, unknown>[]).map((e) => e[CLES[t]]).filter((c) => c !== undefined);
+    if (new Set(cles).size !== cles.length) {
+      problemes.push({ chemin: t, message: `${LIBELLES_TABLES[t]} : identifiants en double, fichier incohérent.` });
+    }
+  }
+  if (problemes.length > 0) lever(problemes);
+
+  return { meta, tables };
+}
+
+async function lireZip(octets: Uint8Array<ArrayBuffer>): Promise<SauvegardeValidee> {
+  const { default: JSZip } = await import('jszip');
+  const corrompu = () => new ErreurValidation('Archive ZIP illisible ou corrompue.');
+  let zip: Awaited<ReturnType<typeof JSZip.loadAsync>>;
+  try {
+    zip = await JSZip.loadAsync(octets);
+  } catch {
+    throw corrompu();
+  }
+  const entree = zip.file(FICHIER_DONNEES_ZIP);
+  if (!entree) throw new ErreurValidation(`Archive ZIP invalide : le fichier ${FICHIER_DONNEES_ZIP} est absent.`);
+  let texte: Uint8Array;
+  try {
+    texte = await entree.async('uint8array');
+  } catch {
+    throw corrompu();
+  }
+  return validerSauvegarde(analyserJson(texte), async (chemin) => {
+    const fichier = zip.file(chemin);
+    if (!fichier) return null;
+    try {
+      return (await fichier.async('uint8array')) as Uint8Array<ArrayBuffer>;
+    } catch {
+      throw corrompu();
+    }
+  });
+}
+
+/**
+ * Lit un fichier choisi par l'utilisateur. Un fichier chiffré est renvoyé tel quel (il faut
+ * demander le mot de passe puis appeler `dechiffrerFichierSauvegarde`).
+ */
+export async function lireFichierSauvegarde(fichier: Blob): Promise<FichierSauvegarde> {
+  const octets = new Uint8Array(await fichier.arrayBuffer());
+  if (estZip(octets)) return { chiffre: false, sauvegarde: await lireZip(octets) };
+  const brut = analyserJson(octets);
+  if (estEnveloppeChiffree(brut)) return { chiffre: true, enveloppe: lireEnveloppe(brut) };
+  return { chiffre: false, sauvegarde: await validerSauvegarde(brut) };
+}
+
+/** Déchiffre puis valide une sauvegarde chiffrée. Lève `ErreurDechiffrement` si le mot de passe est faux. */
+export async function dechiffrerFichierSauvegarde(enveloppe: EnveloppeChiffree, motDePasse: string): Promise<SauvegardeValidee> {
+  const octets = await dechiffrer(enveloppe, motDePasse);
+  if (enveloppe.contenu === 'zip') {
+    if (!estZip(octets)) throw new ErreurValidation('Contenu déchiffré invalide : archive ZIP attendue.');
+    return lireZip(octets);
+  }
+  return validerSauvegarde(analyserJson(octets));
+}

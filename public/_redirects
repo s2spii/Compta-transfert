@@ -1,0 +1,4 @@
+# Netlify : toute adresse de l'application (ex. /journee/2026-12-01) est servie par index.html
+# lors d'une première visite, avant l'installation du service worker. Les fichiers existants
+# (assets, sw.js, offline.html…) restent servis tels quels. Cloudflare Pages le fait par défaut.
+/*    /index.html    200

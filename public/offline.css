@@ -1,0 +1,136 @@
+/* Page hors ligne autonome (aucun script, aucun style en ligne : compatible avec la CSP). */
+:root {
+  color-scheme: light dark;
+  --papier: #f3f5f9;
+  --surface: #ffffff;
+  --encre: #172033;
+  --encre-douce: #4b566b;
+  --trait: #d3d9e4;
+  --bic: #1d3fae;
+  --bic-survol: #17338f;
+  --sur-bic: #ffffff;
+  --marge: #c0303a;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --papier: #0f1420;
+    --surface: #171d2b;
+    --encre: #e8ecf4;
+    --encre-douce: #a7b1c5;
+    --trait: #2d3649;
+    --bic: #93abff;
+    --bic-survol: #b3c4ff;
+    --sur-bic: #0f1420;
+    --marge: #f0868d;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  display: flex;
+  background: var(--papier);
+  color: var(--encre);
+  font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font-size: 1rem;
+  line-height: 1.5;
+}
+
+.page {
+  margin: auto;
+  width: 100%;
+  max-width: 34rem;
+  padding: 2rem 1.25rem calc(2rem + env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+.marque {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  font-weight: 700;
+}
+
+.marque img {
+  border-radius: 0.5rem;
+}
+
+.titre {
+  position: relative;
+  padding-left: 1rem;
+}
+
+.titre::before {
+  content: '';
+  position: absolute;
+  inset-block: 0.15rem;
+  left: 0;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--marge);
+}
+
+h1 {
+  margin: 0 0 0.5rem;
+  font-size: 1.625rem;
+  line-height: 1.2;
+  text-wrap: balance;
+}
+
+h2 {
+  margin: 0 0 0.25rem;
+  font-size: 1.125rem;
+}
+
+p {
+  margin: 0;
+  color: var(--encre-douce);
+  text-wrap: pretty;
+}
+
+.bloc {
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--trait);
+  border-radius: 0.875rem;
+  background: var(--surface);
+}
+
+.bouton {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  padding: 0 1.25rem;
+  border-radius: 0.625rem;
+  background: var(--bic);
+  color: var(--sur-bic);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.bouton:hover {
+  background: var(--bic-survol);
+}
+
+.bouton:focus-visible {
+  outline: 3px solid var(--bic);
+  outline-offset: 2px;
+}
+
+.note {
+  font-size: 0.875rem;
+}

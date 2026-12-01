@@ -6,6 +6,7 @@ import { clsx } from 'clsx';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { NavLink, Outlet, ScrollRestoration, useLocation, useNavigate, useNavigation } from 'react-router';
 import { chemins } from '@/chemins';
+import { BoutonVerrouiller } from '@/securite/BoutonVerrouiller';
 import { aujourdhui, formaterJour, type Jour } from '@/domaine/dates';
 import { LienBouton } from '@/ui/Bouton';
 import { Dialogue } from '@/ui/Dialogue';
@@ -118,6 +119,8 @@ function BarreLaterale() {
           <LienLateral key={e.vers} entree={e} />
         ))}
       </nav>
+      {/* Visible uniquement si un code PIN est défini (Paramètres › Sécurité). */}
+      <BoutonVerrouiller pleineLargeur />
     </aside>
   );
 }
@@ -195,6 +198,9 @@ function MenuPlus({ ouvert, onFermer }: { ouvert: boolean; onFermer: () => void 
           })}
         </ul>
       </nav>
+      <div className="mt-4">
+        <BoutonVerrouiller pleineLargeur />
+      </div>
     </Dialogue>
   );
 }
