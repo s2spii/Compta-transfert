@@ -67,20 +67,20 @@ Après chaque lot : `npm run typecheck`, `npm run lint`, `npm test`, `npm run bu
 ## 5. Critères d'acceptation
 
 ### Fonctionnels
-- [ ] Tableau de bord : date du jour, solde global, balances WU/RIA/MG, envois et réceptions du jour (nombre + montant), dépôts du jour, écarts, alertes (5 types minimum), accès rapides.
-- [ ] Opérations : création, modification, annulation (motif), suppression logique → corbeille → restauration ; confirmation avant toute action destructive ; audit de chaque action.
-- [ ] Balance initiale 0 ; ENVOI +, RÉCEPTION − ; frais séparés et configurables ; dépôts selon paramètre ; `journalBalance()` explique chaque variation.
-- [ ] Balances : courante par opérateur et globale, historique chronologique, graphique jour/semaine/mois, détail des mouvements, filtres (date, opérateur, type, montant, référence, statut), export CSV et PDF, saisie de balance constatée, calcul d'écart.
-- [ ] Journée : récap par opérateur, ouverture / clôture calculée / constatée, dépôts, écart, liste modifiable, clôture, réouverture justifiée, comparaison J‑1 / S‑1 / M‑1, export CSV/PDF.
-- [ ] Dépôts : saisie complète, répartition multi‑opérateurs, pièce jointe image/PDF, comparaison aux mouvements attendus, écarts.
-- [ ] Import CSV : glisser‑déposer, aperçu, détection séparateur + encodage, mapping, profils réutilisables, validation, rapport, brouillon → validation, annulation complète d'un lot, échantillons dans `docs/samples/`, guide d'ajout de format.
-- [ ] Recherche globale + filtres combinables + pagination performante ; journal d'audit consultable ; corbeille.
+- [x] Tableau de bord : date du jour, solde global, balances WU/RIA/MG, envois et réceptions du jour (nombre + montant), dépôts du jour, écarts, alertes (5 types minimum), accès rapides.
+- [x] Opérations : création, modification, annulation (motif), suppression logique → corbeille → restauration ; confirmation avant toute action destructive ; audit de chaque action.
+- [x] Balance initiale 0 ; ENVOI +, RÉCEPTION − ; frais séparés et configurables ; dépôts selon paramètre ; `journalBalance()` explique chaque variation.
+- [x] Balances : courante par opérateur et globale, historique chronologique, graphique jour/semaine/mois, détail des mouvements, filtres (date, opérateur, type, montant, référence, statut), export CSV et PDF, saisie de balance constatée, calcul d'écart.
+- [x] Journée : récap par opérateur, ouverture / clôture calculée / constatée, dépôts, écart, liste modifiable, clôture, réouverture justifiée, comparaison J‑1 / S‑1 / M‑1, export CSV/PDF.
+- [x] Dépôts : saisie complète, répartition multi‑opérateurs, pièce jointe image/PDF, comparaison aux mouvements attendus, écarts.
+- [x] Import CSV : glisser‑déposer, aperçu, détection séparateur + encodage, mapping, profils réutilisables, validation, rapport, brouillon → validation, annulation complète d'un lot, échantillons dans `docs/samples/`, guide d'ajout de format.
+- [x] Recherche globale + filtres combinables + pagination performante ; journal d'audit consultable ; corbeille.
 ### Techniques
-- [ ] Fonctionne hors‑ligne après le premier chargement (rechargement compris) ; installable (manifest valide, icônes).
-- [ ] Sauvegarde JSON/ZIP, chiffrée optionnelle ; restauration validée.
-- [ ] Verrouillage PIN optionnel.
-- [ ] Typecheck strict sans erreur, lint propre, tests unitaires/intégration verts, build OK, E2E essentiels verts.
-- [ ] Aucune violation axe‑core critique/sérieuse sur les écrans principaux ; rendu correct à 390 px et 1280 px.
+- [x] Fonctionne hors‑ligne après le premier chargement (rechargement compris) ; installable (manifest valide, icônes).
+- [x] Sauvegarde JSON/ZIP, chiffrée optionnelle ; restauration validée.
+- [x] Verrouillage PIN optionnel.
+- [x] Typecheck strict sans erreur, lint propre, tests unitaires/intégration verts, build OK, E2E essentiels verts.
+- [x] Aucune violation axe‑core critique/sérieuse sur les écrans principaux ; rendu correct à 390 px et 1280 px.
 
 ## 6. Risques et parades
 
@@ -102,4 +102,4 @@ Après chaque lot : `npm run typecheck`, `npm run lint`, `npm test`, `npm run bu
 | 1 — Socle | ✅ Terminé | 272 tests verts (domaine 99,5 % de couverture), typecheck/lint/build OK, E2E fumée OK. TypeScript 6.0.3 (typescript-eslint). API : `docs/ARCHITECTURE.md` |
 | 2 — Modules | ✅ Terminé | B, C, D, E, F livrés et commités séparément ; 599 tests verts, typecheck/lint/build OK ; hors-ligne vérifié en conditions réelles par F |
 | 3 — QA / revue | ✅ Terminé | G : 102 E2E verts (PC + mobile), 0 violation axe serious/critical (56 analyses), aucun débordement à 390 px, performances ×5 à ×100 sur 50 000 opérations (`docs/PERFORMANCE.md`). H : 19 défauts relevés ; I a corrigé les 9 de l'import (D-17) |
-| 4 — Finalisation | ⏳ En cours | J : 10 défauts restants de la revue + suites de I |
+| 4 — Finalisation | ⏳ En cours | J : 10 défauts restants corrigés (D-19 clôture figée, D-16 audit conservé) — 760 tests unitaires, 110 E2E verts. Revue ciblée K du lot 4 en cours |
