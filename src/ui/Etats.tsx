@@ -3,6 +3,7 @@
  */
 import { clsx } from 'clsx';
 import type { ReactNode } from 'react';
+import { typo } from './typographie';
 
 export interface ProprietesEtatVide {
   titre: string;
@@ -18,8 +19,8 @@ export function EtatVide({ titre, message, action, icone, className }: Propriete
   return (
     <div className={clsx('flex flex-col items-start gap-3 rounded-carte border border-dashed border-trait-fort px-5 py-8', className)}>
       {icone ? <span className="text-encre-douce">{icone}</span> : null}
-      <p className="text-lg font-bold">{titre}</p>
-      {message ? <div className="max-w-prose text-encre-douce">{message}</div> : null}
+      <p className="text-lg font-bold">{typo(titre)}</p>
+      {message ? <div className="max-w-prose text-encre-douce">{typo(message)}</div> : null}
       {action ? <div className="mt-1">{action}</div> : null}
     </div>
   );

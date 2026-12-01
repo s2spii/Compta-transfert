@@ -149,6 +149,46 @@ describe('Toasts', () => {
     expect(screen.getByRole('alert')).toBeInTheDocument();
   });
 
+  it('annonce aussi dans le dialogue modal ouvert (le reste de la page y est inerte)', async () => {
+    const user = userEvent.setup();
+    function Page() {
+      const toast = useToast();
+      const [ouvert, setOuvert] = useState(true);
+      return (
+        <Dialogue ouvert={ouvert} onFermer={() => setOuvert(false)} titre="Exporter">
+          <button type="button" onClick={() => toast.erreur('Export impossible')}>
+            Lancer
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              toast.succes('Export terminé');
+              setOuvert(false);
+            }}
+          >
+            Terminer
+          </button>
+        </Dialogue>
+      );
+    }
+    render(
+      <FournisseurToasts>
+        <Page />
+      </FournisseurToasts>,
+    );
+    const dialogue = screen.getByRole('dialog', { name: 'Exporter' });
+    await user.click(within(dialogue).getByRole('button', { name: 'Lancer' }));
+    // Toast visible (région de la page) ET annonce assertive dans le dialogue.
+    expect(screen.getByRole('alert')).toHaveTextContent('Export impossible');
+    expect(dialogue.querySelector('[data-annonces="assertive"]')).toHaveTextContent('Export impossible');
+    expect(dialogue.querySelector('[data-annonces="assertive"]')).toHaveAttribute('aria-live', 'assertive');
+
+    // Toast émis en fermant le dialogue : annoncé par la région de la page, pas dans le dialogue.
+    await user.click(within(dialogue).getByRole('button', { name: 'Terminer' }));
+    expect(screen.getByRole('status')).toHaveTextContent('Export terminé');
+    expect(document.querySelector('[data-annonces="polite"]')).toBeNull();
+  });
+
   it('useToast hors fournisseur lève une erreur explicite', () => {
     expect(() => renderHook(() => useToast())).toThrow(/FournisseurToasts/);
   });

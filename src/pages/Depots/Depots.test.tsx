@@ -72,6 +72,26 @@ describe('FormulaireDepot — compte masqué', () => {
     expect(JSON.stringify({ ...localStorage })).not.toContain('3000 6000');
   });
 
+  it('en modification, vider le champ efface le compte enregistré', async () => {
+    const user = userEvent.setup();
+    const existant = fabriquerDepot({ compteMasque: '•••• 4821', banque: 'Banque du quartier', reference: 'BORD-1' });
+    await db.depots.add(existant);
+    let termine = false;
+    monter(<FormulaireDepot depot={existant} onTermine={() => (termine = true)} />);
+    const compte = screen.getByLabelText('Compte');
+    expect(compte).toHaveValue('•••• 4821');
+    await user.clear(compte);
+    await user.clear(screen.getByLabelText('Banque'));
+    await user.click(screen.getByRole('button', { name: 'Enregistrer les modifications' }));
+
+    await waitFor(() => expect(termine).toBe(true));
+    const depot = await db.depots.get(existant.id);
+    expect(depot).not.toHaveProperty('compteMasque');
+    expect(depot).not.toHaveProperty('banque');
+    expect(depot?.reference).toBe('BORD-1');
+    expect(depot?.version).toBe(existant.version + 1);
+  });
+
   it('ne met jamais le numéro de compte dans le brouillon', async () => {
     const user = userEvent.setup();
     monter(<FormulaireDepot />);

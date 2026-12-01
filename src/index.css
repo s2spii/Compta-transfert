@@ -129,6 +129,30 @@
   html {
     -webkit-text-size-adjust: 100%;
     text-rendering: optimizeLegibility;
+    /* Un élément atteint au clavier n'est jamais caché sous l'en-tête collant (3,5 rem)… */
+    scroll-padding-top: 4.5rem;
+    /* … ni, sur mobile, sous la barre de navigation basse. */
+    scroll-padding-bottom: 6rem;
+    /* Retour visuel discret au toucher, aux couleurs de l'application. */
+    -webkit-tap-highlight-color: color-mix(in srgb, var(--bic) 18%, transparent);
+  }
+
+  @media (min-width: 64rem) {
+    html {
+      scroll-padding-bottom: 1rem;
+    }
+  }
+
+  /* Pas de délai ni de zoom au double appui sur les contrôles (saisie rapide au comptoir). */
+  a,
+  button,
+  input,
+  label,
+  select,
+  summary,
+  textarea,
+  [role='button'] {
+    touch-action: manipulation;
   }
 
   body {

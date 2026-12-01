@@ -84,6 +84,7 @@ export function filtresVersRequete(f: FiltresAuditUrl): FiltresAudit {
     fin: f.fin || undefined,
     actions: f.action ? [f.action as ActionAudit] : undefined,
     entites: f.entite ? [f.entite as EntiteAudit] : undefined,
-    texte: f.q || f.poste || undefined,
+    texte: f.q || undefined,
+    poste: f.poste || undefined,
   };
 }

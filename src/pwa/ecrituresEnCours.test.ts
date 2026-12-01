@@ -10,6 +10,27 @@ function nouvelleBase() {
   return base;
 }
 
+/**
+ * Attend que toutes les écritures suivies soient terminées. fake-indexeddb signale la fin d'une
+ * transaction via plusieurs `setImmediate` successifs : un `setTimeout(0)` ne garantit pas que
+ * l'événement « complete » / « abort » est déjà passé (l'ordre entre les phases de la boucle
+ * Node dépend de la charge). On attend donc la condition elle-même, notifiée par le module.
+ */
+function attendreFinEcritures(): Promise<void> {
+  return new Promise((resolve) => {
+    if (nombreEcrituresEnCours() === 0) {
+      resolve();
+      return;
+    }
+    const desabonner = abonnerEcritures(() => {
+      if (nombreEcrituresEnCours() === 0) {
+        desabonner();
+        resolve();
+      }
+    });
+  });
+}
+
 afterEach(async () => {
   for (const b of bases.splice(0)) {
     b.close();
@@ -29,7 +50,7 @@ describe('suivi des écritures en cours', () => {
       pendant = nombreEcrituresEnCours();
     });
     expect(pendant).toBe(1);
-    await new Promise((r) => setTimeout(r, 0));
+    await attendreFinEcritures();
     expect(nombreEcrituresEnCours()).toBe(0);
     expect(observes).toEqual([1, 0]);
     desabonner();
@@ -52,7 +73,7 @@ describe('suivi des écritures en cours', () => {
         throw new Error('échec volontaire');
       }),
     ).rejects.toThrow('échec volontaire');
-    await new Promise((r) => setTimeout(r, 0));
+    await attendreFinEcritures();
     expect(nombreEcrituresEnCours()).toBe(0);
   });
 });
@@ -68,7 +89,7 @@ describe('protection de fermeture', () => {
       window.dispatchEvent(e);
       evenementPendant.annule = e.defaultPrevented;
     });
-    await new Promise((r) => setTimeout(r, 0));
+    await attendreFinEcritures();
     const apres = new Event('beforeunload', { cancelable: true });
     window.dispatchEvent(apres);
     expect(evenementPendant.annule).toBe(true);

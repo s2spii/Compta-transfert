@@ -1,4 +1,7 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
+
+// Conditions réelles : service worker actif (la CSP doit aussi le laisser s'enregistrer).
+test.use({ serviceWorkers: 'allow' });
 
 test.describe('fumée', () => {
   test('la page d’accueil s’affiche sans erreur (CSP comprise)', async ({ page, isMobile }) => {
@@ -19,7 +22,7 @@ test.describe('fumée', () => {
       await expect(navigation.getByRole('link', { name: 'Saisie' })).toBeVisible();
       await expect(navigation.getByRole('button', { name: 'Plus' })).toBeVisible();
     } else {
-      await expect(page.getByRole('link', { name: /Nouvelle opération/ })).toBeVisible();
+      await expect(page.getByRole('complementary').getByRole('link', { name: /Nouvelle opération/ })).toBeVisible();
       await expect(navigation.getByRole('link', { name: 'Balances' })).toBeVisible();
     }
     expect(erreurs).toEqual([]);

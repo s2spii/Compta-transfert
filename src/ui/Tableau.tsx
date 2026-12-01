@@ -31,6 +31,12 @@ export interface ProprietesTableau<T> {
   titreCarte?: (ligne: T) => ReactNode;
   /** Ligne mise en évidence (ex. erreur). */
   classeLigne?: (ligne: T) => string | undefined;
+  /**
+   * Rendu compact d'une ligne sur mobile, à la place de la carte détaillée (toutes les colonnes) :
+   * une ligne dense par élément pour les longues listes. Le contenu est placé dans un `<li>`
+   * en `flex flex-wrap` (voir `ActionsRepliees` pour des actions repliées).
+   */
+  ligneMobile?: (ligne: T) => ReactNode;
   className?: string;
 }
 
@@ -46,6 +52,7 @@ export function Tableau<T>({
   lienLigne,
   titreCarte,
   classeLigne,
+  ligneMobile,
   className,
 }: ProprietesTableau<T>) {
   if (lignes.length === 0 && vide !== undefined) return <>{vide}</>;
@@ -89,22 +96,31 @@ export function Tableau<T>({
         </table>
       </div>
 
-      <ul className="flex flex-col gap-2 md:hidden" aria-label={legende}>
-        {lignes.map((ligne) => (
-          <li key={cleLigne(ligne)} className={clsx('rounded-bouton border border-trait bg-surface px-4 py-3', classeLigne?.(ligne))}>
-            <div className="mb-1.5 font-semibold">{titreCarte ? titreCarte(ligne) : contenuPremiere(ligne)}</div>
-            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
-              {(titreCarte ? colonnes : autres)
-                .filter((c) => !c.masquerSurMobile)
-                .map((c) => (
-                  <div key={c.cle} className="contents">
-                    <dt className="text-sm text-encre-douce">{c.entete}</dt>
-                    <dd className="text-right">{c.rendu(ligne)}</dd>
-                  </div>
-                ))}
-            </dl>
-          </li>
-        ))}
+      <ul className={clsx('flex flex-col md:hidden', ligneMobile ? 'gap-1.5' : 'gap-2')} aria-label={legende}>
+        {lignes.map((ligne) =>
+          ligneMobile ? (
+            <li
+              key={cleLigne(ligne)}
+              className={clsx('flex flex-wrap items-center gap-x-2 gap-y-1 rounded-bouton border border-trait bg-surface py-1 pl-3 pr-1', classeLigne?.(ligne))}
+            >
+              {ligneMobile(ligne)}
+            </li>
+          ) : (
+            <li key={cleLigne(ligne)} className={clsx('rounded-bouton border border-trait bg-surface px-4 py-3', classeLigne?.(ligne))}>
+              <div className="mb-1.5 font-semibold">{titreCarte ? titreCarte(ligne) : contenuPremiere(ligne)}</div>
+              <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+                {(titreCarte ? colonnes : autres)
+                  .filter((c) => !c.masquerSurMobile)
+                  .map((c) => (
+                    <div key={c.cle} className="contents">
+                      <dt className="text-sm text-encre-douce">{c.entete}</dt>
+                      <dd className="text-right">{c.rendu(ligne)}</dd>
+                    </div>
+                  ))}
+              </dl>
+            </li>
+          ),
+        )}
       </ul>
     </div>
   );

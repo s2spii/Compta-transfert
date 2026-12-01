@@ -17,6 +17,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.node.json",
     "lint": "eslint .",
     "e2e": "playwright test",
+    "perf": "playwright test -c playwright.perf.config.ts",
     "verifier": "npm run typecheck && npm run lint && npm run test && npm run build"
   },
   "dependencies": {

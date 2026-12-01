@@ -27,8 +27,8 @@ export interface LigneHistorique {
   operateur: Operateur;
   nature: NatureMouvement;
   reference: string | undefined;
-  /** Texte normalisé (référence, MTCN) pour la recherche. */
-  recherche: string;
+  /** Référence et MTCN bruts ; leur forme normalisée n'est calculée qu'au premier filtrage par texte. */
+  sourcesRecherche: readonly (string | undefined)[];
   statut: StatutLigne;
   montantCentimes: number;
   /** `null` si la ligne n'est pas comptée. */
@@ -45,11 +45,25 @@ export const LIBELLES_NATURE_HISTORIQUE: Record<NatureMouvement, string> = {
   DEPOT: 'Dépôt en banque',
 };
 
-function texteRecherche(...valeurs: (string | undefined)[]): string {
+function texteRecherche(valeurs: readonly (string | undefined)[]): string {
   return valeurs
     .filter((v): v is string => v !== undefined && v !== '')
     .map((v) => `${normaliserTexteRecherche(v)} ${normaliserReference(v)}`)
     .join(' ');
+}
+
+/**
+ * Texte normalisé (référence, MTCN) d'une ligne, mémorisé : la normalisation Unicode de tout
+ * l'historique (des dizaines de milliers de lignes) n'est faite que si l'on filtre par texte.
+ */
+const textesRecherche = new WeakMap<LigneHistorique, string>();
+export function rechercheLigne(ligne: LigneHistorique): string {
+  let texte = textesRecherche.get(ligne);
+  if (texte === undefined) {
+    texte = texteRecherche(ligne.sourcesRecherche);
+    textesRecherche.set(ligne, texte);
+  }
+  return texte;
 }
 
 /** Lignes (comptées et non comptées) dans l'ordre chronologique. */
@@ -71,7 +85,7 @@ export function construireLignesHistorique(
       operateur: m.operateur,
       nature: m.nature,
       reference: m.reference,
-      recherche: texteRecherche(m.reference, op?.mtcn),
+      sourcesRecherche: [m.reference, op?.mtcn],
       statut: 'validee',
       montantCentimes: m.montantCentimes,
       variationCentimes: m.variationCentimes,
@@ -93,7 +107,7 @@ export function construireLignesHistorique(
       operateur: o.operateur,
       nature: o.type,
       reference: o.reference,
-      recherche: texteRecherche(o.reference, o.mtcn),
+      sourcesRecherche: [o.reference, o.mtcn],
       statut: o.statut,
       montantCentimes: o.montantCentimes,
       variationCentimes: null,
@@ -118,7 +132,7 @@ export function construireLignesHistorique(
         operateur: l.operateur,
         nature: 'DEPOT',
         reference: d.reference,
-        recherche: texteRecherche(d.reference),
+        sourcesRecherche: [d.reference],
         statut: d.statut === 'annule' ? 'annulee' : 'validee',
         montantCentimes: l.montantCentimes,
         variationCentimes: null,
@@ -186,7 +200,10 @@ export function filtrerHistorique(lignes: readonly LigneHistorique[], f: Filtres
     if (f.nature !== '' && l.nature !== f.nature) return false;
     if (f.montantMinCentimes !== null && l.montantCentimes < f.montantMinCentimes) return false;
     if (f.montantMaxCentimes !== null && l.montantCentimes > f.montantMaxCentimes) return false;
-    if (texte !== '' && !l.recherche.includes(texte) && !(refNormalisee !== '' && l.recherche.includes(refNormalisee))) return false;
+    if (texte !== '') {
+      const recherche = rechercheLigne(l);
+      if (!recherche.includes(texte) && !(refNormalisee !== '' && recherche.includes(refNormalisee))) return false;
+    }
     return true;
   });
 }

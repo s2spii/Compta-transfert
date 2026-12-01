@@ -144,13 +144,26 @@ function exigerActif(d: Depot): void {
   if (d.supprimeLe !== null) throw new ErreurEtatInvalide('Ce dépôt est dans la corbeille : restaurez-le d’abord.');
 }
 
+/** Champs facultatifs d'un dépôt qu'une modification peut effacer explicitement avec `null`. */
+export const CHAMPS_DEPOT_EFFACABLES = ['reference', 'banque', 'compteMasque', 'commentaire'] as const;
+export type ChampDepotEffacable = (typeof CHAMPS_DEPOT_EFFACABLES)[number];
+
+/**
+ * Modifications d'un dépôt : un champ absent (ou `undefined`) reste inchangé ; un champ
+ * facultatif à `null` est effacé (ex. retirer le compte bancaire).
+ */
+export type ModificationsDepot = Omit<Partial<SaisieDepot>, ChampDepotEffacable> & {
+  [C in ChampDepotEffacable]?: string | null | undefined;
+};
+
 /** Modifie un dépôt valide ; `options.pieceJointe` remplace (Blob) ou retire (`null`) le justificatif. */
-export async function modifierDepot(
-  id: string,
-  modifications: Partial<SaisieDepot>,
-  options: OptionsEcritureDepot = {},
-): Promise<Depot> {
-  const valides = validerOuLever(schemaSaisieDepotChamps.partial(), masquerSaisie(modifications));
+export async function modifierDepot(id: string, modifications: ModificationsDepot, options: OptionsEcritureDepot = {}): Promise<Depot> {
+  const aEffacer = CHAMPS_DEPOT_EFFACABLES.filter((c) => modifications[c] === null);
+  const saisies = Object.fromEntries(
+    Object.entries(modifications).filter(([cle, valeur]) => !(valeur === null && (CHAMPS_DEPOT_EFFACABLES as readonly string[]).includes(cle))),
+  ) as Partial<SaisieDepot>;
+  // Un `null` sur un champ obligatoire n'est pas retiré : la validation le refuse.
+  const valides = validerOuLever(schemaSaisieDepotChamps.partial(), masquerSaisie(saisies));
   return transformer(
     id,
     'modification',
@@ -161,6 +174,7 @@ export async function modifierDepot(
       for (const [cle, valeur] of Object.entries(valides)) {
         if (valeur !== undefined) (fusion as unknown as Record<string, unknown>)[cle] = valeur;
       }
+      for (const cle of aEffacer) delete fusion[cle];
       return fusion;
     },
     (apres) => `Modification : ${decrireDepot(apres)}`,

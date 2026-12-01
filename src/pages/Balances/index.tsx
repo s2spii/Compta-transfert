@@ -2,6 +2,7 @@
  * Balances : balance courante par opérateur, évolution, saisie d'une balance constatée,
  * historique chronologique traçable et exports.
  */
+import { useEffect } from 'react';
 import { formaterDateHeure } from '@/domaine/dates';
 import { OPERATEURS_ORDONNES } from '@/domaine/operateurs';
 import { BadgeOperateur } from '@/ui/Badge';
@@ -10,12 +11,13 @@ import { Squelette } from '@/ui/Etats';
 import { MontantAffiche } from '@/ui/MontantAffiche';
 import { EnTetePage } from '@/ui/Navigation';
 import { useDonneesBalances } from './donnees';
-import { EvolutionBalance } from './EvolutionBalance';
+import { EvolutionBalance, prechargerGraphique } from './EvolutionBalance';
 import { HistoriqueBalance } from './HistoriqueBalance';
 import { SaisieConstatee } from './SaisieConstatee';
 
 export default function PageBalances() {
   const donnees = useDonneesBalances();
+  useEffect(prechargerGraphique, []);
   const dernier = donnees?.journal[donnees.journal.length - 1];
   return (
     <div className="flex flex-col gap-5">

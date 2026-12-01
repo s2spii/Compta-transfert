@@ -7,7 +7,7 @@ import { Link } from 'react-router';
 import { chemins } from '@/chemins';
 import type { Alerte, NiveauAlerte } from '@/domaine/alertes';
 import { LIBELLES_TYPE_ALERTE } from '@/domaine/alertes';
-import { aujourdhui, formaterJour } from '@/domaine/dates';
+import { formaterJour } from '@/domaine/dates';
 import { LIBELLES_OPERATEUR, OPERATEURS_ORDONNES } from '@/domaine/operateurs';
 import { pluriel } from '@/domaine/texte';
 import { messageErreur } from '@/donnees/erreurs';
@@ -19,6 +19,7 @@ import { EtatVide, Squelette } from '@/ui/Etats';
 import { IconeAlerte, IconeDepot, IconeImport, IconeInfo, IconeJournee, IconeOperations, IconePlus, IconeValide } from '@/ui/icones';
 import { MontantAffiche } from '@/ui/MontantAffiche';
 import { EnTetePage } from '@/ui/Navigation';
+import { useJourCourant } from '@/ui/hooks';
 import { useToast } from '@/ui/Toasts';
 
 const FILTRE_BROUILLONS = { statuts: ['brouillon'] } as const;
@@ -31,7 +32,8 @@ function SensBalance({ centimes }: { centimes: number }) {
 
 export default function PageTableauDeBord() {
   const nombreOperations = useNombreOperations();
-  const jour = aujourdhui();
+  // Réactif : la date, l'activité « Aujourd’hui » et ses liens passent au jour suivant à minuit.
+  const jour = useJourCourant();
 
   return (
     <>

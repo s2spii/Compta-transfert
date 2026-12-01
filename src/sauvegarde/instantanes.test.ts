@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { db, viderBase } from '@/donnees/db';
 import { creerDepot } from '@/donnees/depots';
 import { ErreurMetier } from '@/donnees/erreurs';
@@ -109,5 +109,21 @@ describe('restauration d’un instantané', () => {
     await expect(lireInstantane('inexistant')).rejects.toBeInstanceOf(ErreurMetier);
     await db.instantanes.add({ id: 'manuel-x', creeLe: t0.toISOString(), jour: '2026-12-01', formatVersion: 1, tailleOctets: 3, contenu: '{x' });
     await expect(lireInstantane('manuel-x')).rejects.toThrow(/illisible/);
+  });
+
+  it('ne verrouille pas les tables métier en écriture pendant la lecture (saisie jamais bloquée)', async () => {
+    await creerOperation({ dateHeure: '2026-11-30T10:00:00.000Z', operateur: 'WU', type: 'ENVOI', montantCentimes: 1_000 });
+    const espion = vi.spyOn(db, 'transaction');
+    try {
+      expect(await creerInstantane('manuel', { maintenant: t0 })).not.toBeNull();
+      const ecritures = espion.mock.calls.filter((appel) => appel[0] === 'rw');
+      expect(ecritures.length).toBeGreaterThan(0);
+      for (const appel of ecritures) {
+        const tables = (appel.slice(1, -1).flat() as { name: string }[]).map((t) => t.name);
+        expect(tables).toEqual(['instantanes']);
+      }
+    } finally {
+      espion.mockRestore();
+    }
   });
 });

@@ -3,7 +3,7 @@
  * et export CSV / PDF de la sélection complète.
  */
 import { useCallback, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { chemins } from '@/chemins';
 import { aujourdhui, formaterDateHeure, formaterJour } from '@/domaine/dates';
 import { LIBELLES_OPERATEUR, LIBELLES_STATUT_OPERATION, LIBELLES_TYPE, OPERATEURS_ORDONNES } from '@/domaine/operateurs';
@@ -16,6 +16,7 @@ import { useOperations } from '@/donnees/hooks';
 import { listerOperations } from '@/donnees/operations';
 import { colonnesOperations, colonnesOperationsPdf } from '@/export/colonnes';
 import { exporterCsv, exporterPdf } from '@/export/exporter';
+import { ActionsRepliees } from '@/ui/ActionsRepliees';
 import { BadgeOperateur, BadgeStatut } from '@/ui/Badge';
 import { Bouton, LienBouton } from '@/ui/Bouton';
 import { Carte } from '@/ui/Carte';
@@ -45,7 +46,8 @@ export default function PageOperations() {
   const filtres = useMemo(() => filtresDepuisUrl(params), [params]);
   const offset = offsetDepuisUrl(params);
   const page = useOperations(filtres, { offset, limite: LIMITE_PAGE });
-  const totaux = useTotauxOperations(filtres);
+  // Totaux après la liste : ils exigent tout l'historique, la liste seulement une page (par index).
+  const totaux = useTotauxOperations(filtres, page !== undefined);
   const actions = useActionsOperation();
   const [export_, setExport] = useState<'csv' | 'pdf' | null>(null);
 
@@ -145,6 +147,33 @@ export default function PageOperations() {
     },
   ];
 
+  /**
+   * Mobile : une ligne dense par opération (date, opérateur, type, montant, statut) menant au
+   * détail ; les actions sont repliées derrière « ⋯ » (une page entière reste lisible).
+   */
+  const actionsLigne = colonnes.find((c) => c.cle === 'actions');
+  const ligneMobile = (o: Operation) => (
+    <>
+      <Link to={chemins.operation(o.id)} className="flex min-h-11 min-w-0 flex-1 items-center gap-3 rounded-bouton py-1">
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="chiffres font-semibold text-bic">{formaterDateHeure(o.dateHeure)}</span>
+          <span className="flex flex-wrap items-center gap-x-2 text-sm">
+            <BadgeOperateur operateur={o.operateur} format="long" />
+            <span className="text-encre-douce">{LIBELLES_TYPE[o.type]}</span>
+          </span>
+        </span>
+        <span className="flex flex-col items-end gap-0.5 text-right">
+          <MontantAffiche centimes={o.type === 'ENVOI' ? o.montantCentimes : -o.montantCentimes} devise={o.devise} signe="toujours" ton="neutre" />
+          <span className="flex flex-wrap justify-end gap-1">
+            <BadgeStatut entite="operation" statut={o.statut} />
+            {o.supprimeLe ? <span className="rounded-full bg-critique-fond px-2 text-sm text-critique">Supprimée</span> : null}
+          </span>
+        </span>
+      </Link>
+      {actionsLigne ? <ActionsRepliees libelle={`Actions : opération du ${formaterDateHeure(o.dateHeure)}`}>{actionsLigne.rendu(o)}</ActionsRepliees> : null}
+    </>
+  );
+
   return (
     <>
       <EnTetePage
@@ -224,6 +253,7 @@ export default function PageOperations() {
               cleLigne={(o) => o.id}
               legende="Liste des opérations"
               lienLigne={(o) => chemins.operation(o.id)}
+              ligneMobile={ligneMobile}
               classeLigne={(o) => (o.statut === 'annulee' || o.supprimeLe ? 'opacity-70' : undefined)}
               vide={
                 <EtatVide

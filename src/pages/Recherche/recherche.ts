@@ -1,12 +1,14 @@
 /**
  * Logique de la recherche globale : état ⇄ URL, reconnaissance d'un montant tapé dans le champ de
- * recherche, requêtes sur les opérations et les dépôts (index Dexie, balayage unique pour la pagination).
+ * recherche, requêtes sur les opérations (données de calcul partagées, filtrage en mémoire) et les
+ * dépôts (index Dexie, balayage unique pour la pagination).
  */
 import { estJourValide } from '@/domaine/dates';
 import { centimesVersTexteDecimal, parserMontant } from '@/domaine/montants';
 import { estOperateur } from '@/domaine/operateurs';
 import { normaliserTexteRecherche } from '@/domaine/texte';
 import type { Depot, Operateur, Operation, StatutDepot, StatutOperation, TypeOperation } from '@/domaine/types';
+import { operationsPourCalcul } from '@/donnees/cacheCalcul';
 import { predicatDepots } from '@/donnees/depots';
 import { db } from '@/donnees/db';
 import { listerOperations, predicatOperations, type FiltresOperations } from '@/donnees/operations';
@@ -102,30 +104,36 @@ function baseOperations(f: FiltresRecherche): FiltresOperations {
   };
 }
 
-/** Opérations correspondant aux filtres, du plus récent au plus ancien (`limite` premières). */
+/** Ordre décroissant de l'index `[jour+dateHeure]` (à égalité : clé primaire décroissante). */
+function plusRecentDabord(a: Operation, b: Operation): number {
+  if (a.jour !== b.jour) return a.jour < b.jour ? 1 : -1;
+  if (a.dateHeure !== b.dateHeure) return a.dateHeure < b.dateHeure ? 1 : -1;
+  return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+}
+
+/**
+ * Opérations correspondant aux filtres, du plus récent au plus ancien (`limite` premières).
+ * Sans aucun filtre : liste paginée par index. Sinon : filtrage en mémoire sur les données de
+ * calcul partagées (lues une fois, voir `cacheCalcul.ts`) — chaque frappe ne relit plus tout
+ * l'historique.
+ */
 export async function rechercherOperations(f: FiltresRecherche, limite: number): Promise<ResultatRecherche<Operation>> {
   const q = f.q.trim();
   const montant = reconnaitreMontant(q);
   const base = baseOperations(f);
-  if (montant === null) {
-    const page = await listerOperations({ ...base, texte: q || undefined }, { offset: 0, limite });
+  const sansFiltre = q === '' && Object.values(base).every((v) => v === undefined);
+  if (sansFiltre) {
+    const page = await listerOperations({}, { offset: 0, limite });
     return { elements: page.elements, total: page.total };
   }
-  // La saisie est un montant : on cherche aussi les opérations de ce montant exact (en plus du texte).
   const filtreBase = predicatOperations(base);
-  const filtreTexte = predicatOperations({ texte: q });
-  const elements: Operation[] = [];
-  let total = 0;
-  await db.operations
-    .where('[jour+dateHeure]')
-    .between([f.debut || '', ''], [f.fin || BORNE_HAUTE, BORNE_HAUTE], true, true)
-    .reverse()
-    .filter((o) => filtreBase(o) && (o.montantCentimes === montant || filtreTexte(o)))
-    .each((o) => {
-      total += 1;
-      if (elements.length < limite) elements.push(o);
-    });
-  return { elements, total };
+  // La saisie peut être un montant : on cherche alors aussi les opérations de ce montant exact.
+  const filtreTexte = q === '' ? null : predicatOperations({ texte: q });
+  const correspondantes = (await operationsPourCalcul()).filter(
+    (o) => filtreBase(o) && (filtreTexte === null || (montant !== null && o.montantCentimes === montant) || filtreTexte(o)),
+  );
+  correspondantes.sort(plusRecentDabord);
+  return { elements: correspondantes.slice(0, limite), total: correspondantes.length };
 }
 
 /** Les dépôts n'ont ni type d'opération ni statut « brouillon » : ces filtres les excluent. */

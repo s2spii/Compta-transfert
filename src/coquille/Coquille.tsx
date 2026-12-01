@@ -3,31 +3,16 @@
  * barre de navigation basse (mobile), raccourci clavier `N`, indicateur de chargement de page.
  */
 import { clsx } from 'clsx';
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useState } from 'react';
 import { NavLink, Outlet, ScrollRestoration, useLocation, useNavigate, useNavigation } from 'react-router';
 import { chemins } from '@/chemins';
 import { BoutonVerrouiller } from '@/securite/BoutonVerrouiller';
-import { aujourdhui, formaterJour, type Jour } from '@/domaine/dates';
+import { formaterJour } from '@/domaine/dates';
 import { LienBouton } from '@/ui/Bouton';
 import { Dialogue } from '@/ui/Dialogue';
-import { useEnLigne } from '@/ui/hooks';
+import { useEnLigne, useJourCourant } from '@/ui/hooks';
 import { IconeEnLigne, IconeHorsLigne, IconeMenu, IconePlus } from '@/ui/icones';
 import { NAVIGATION_BASSE, NAVIGATION_PLUS, NAVIGATION_PRINCIPALE, NAVIGATION_SECONDAIRE, type EntreeNavigation } from './navigation';
-
-// ─── Jour courant (se met à jour à minuit) ──────────────────────────────────
-
-function abonnerJour(rappel: () => void): () => void {
-  const minuterie = setInterval(rappel, 60_000);
-  document.addEventListener('visibilitychange', rappel);
-  return () => {
-    clearInterval(minuterie);
-    document.removeEventListener('visibilitychange', rappel);
-  };
-}
-
-export function useJourCourant(): Jour {
-  return useSyncExternalStore(abonnerJour, () => aujourdhui(), () => aujourdhui());
-}
 
 // ─── Raccourci « N » : nouvelle opération ───────────────────────────────────
 

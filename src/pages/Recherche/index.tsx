@@ -11,6 +11,7 @@ import { formaterMontant } from '@/domaine/montants';
 import { LIBELLES_OPERATEUR, LIBELLES_STATUT_OPERATION, LIBELLES_TYPE, OPERATEURS_ORDONNES } from '@/domaine/operateurs';
 import { pluriel } from '@/domaine/texte';
 import type { Depot, Operation } from '@/domaine/types';
+import { operationsPourCalcul } from '@/donnees/cacheCalcul';
 import { BadgeOperateur, BadgeStatut } from '@/ui/Badge';
 import { Bouton } from '@/ui/Bouton';
 import { ChampTexte, Selecteur } from '@/ui/Champ';
@@ -273,7 +274,11 @@ export default function PageRecherche() {
           type="search"
           value={texte}
           onChange={(e) => setTexte(e.target.value)}
-          placeholder="Référence, MTCN, client, commentaire ou montant (150 ou 150,00)"
+          // Les recherches filtrent l'historique en mémoire : il est lu dès que l'utilisateur
+          // s'apprête à taper (une seule lecture, partagée avec les autres écrans), sans retarder
+          // l'affichage initial de la page.
+          onFocus={() => void operationsPourCalcul().catch(() => undefined)}
+          placeholder="Référence, MTCN, client, commentaire ou montant (150 ou 150,00)…"
           autoComplete="off"
           enterKeyHint="search"
           classeSaisie="min-h-14 text-lg"

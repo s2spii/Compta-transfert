@@ -113,6 +113,35 @@ describe('dépôts', () => {
     ]);
   });
 
+  it('efface explicitement les champs facultatifs passés à null (compte, banque, référence, commentaire)', async () => {
+    const depot = await creerDepot(saisie({ compteMasque: '12345678', banque: 'Banque Postale', reference: 'BORD-1', commentaire: 'Lundi' }));
+    expect(depot).toMatchObject({ compteMasque: '•••• 5678', banque: 'Banque Postale', reference: 'BORD-1', commentaire: 'Lundi' });
+
+    const modifie = await modifierDepot(depot.id, { compteMasque: null, banque: null }, { versionAttendue: depot.version });
+    expect(modifie.compteMasque).toBeUndefined();
+    expect(modifie.banque).toBeUndefined();
+    // Les champs absents (undefined) restent inchangés.
+    expect(modifie).toMatchObject({ reference: 'BORD-1', commentaire: 'Lundi', montantCentimes: 50_000, version: 2 });
+    const relu = await obtenirDepot(depot.id);
+    expect(relu).not.toHaveProperty('compteMasque');
+    expect(relu).not.toHaveProperty('banque');
+
+    const final = await modifierDepot(depot.id, { reference: null, commentaire: null });
+    expect(final).not.toHaveProperty('reference');
+    expect(final).not.toHaveProperty('commentaire');
+
+    const audit = await db.audit.where('[entite+entiteId]').equals(['depot', depot.id]).toArray();
+    const effacement = audit.find((e) => e.action === 'modification');
+    expect(effacement?.avant).toMatchObject({ compteMasque: '•••• 5678', banque: 'Banque Postale' });
+    expect(effacement?.apres).not.toHaveProperty('compteMasque');
+  });
+
+  it('refuse null pour un champ obligatoire', async () => {
+    const depot = await creerDepot(saisie());
+    await expect(modifierDepot(depot.id, { montantCentimes: null } as never)).rejects.toBeInstanceOf(ErreurValidation);
+    expect((await obtenirDepot(depot.id))?.version).toBe(1);
+  });
+
   it('respecte le verrou des journées clôturées', async () => {
     const depot = await creerDepot(saisie());
     await cloturerJournee('2026-11-30');

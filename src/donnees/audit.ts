@@ -16,6 +16,8 @@ export interface FiltresAudit {
   entiteId?: string | undefined;
   /** Recherche dans le résumé et le poste. */
   texte?: string | undefined;
+  /** Nom du poste (contient, sans accents ni casse). */
+  poste?: string | undefined;
 }
 
 /**
@@ -57,6 +59,7 @@ export async function listerAudit(filtres: FiltresAudit = {}, pagination: Pagina
   const actions = filtres.actions && filtres.actions.length > 0 ? new Set(filtres.actions) : null;
   const entites = filtres.entites && filtres.entites.length > 0 ? new Set(filtres.entites) : null;
   const texte = filtres.texte ? normaliserTexteRecherche(filtres.texte) : '';
+  const poste = filtres.poste ? normaliserTexteRecherche(filtres.poste) : '';
 
   const collection = db.audit
     .where('horodatage')
@@ -67,6 +70,7 @@ export async function listerAudit(filtres: FiltresAudit = {}, pagination: Pagina
         (actions === null || actions.has(e.action)) &&
         (entites === null || entites.has(e.entite)) &&
         (filtres.entiteId === undefined || e.entiteId === filtres.entiteId) &&
+        (poste === '' || normaliserTexteRecherche(e.poste).includes(poste)) &&
         (texte === '' || normaliserTexteRecherche(`${e.resume} ${e.poste}`).includes(texte)),
     );
   const total = await collection.count();

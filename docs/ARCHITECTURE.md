@@ -37,6 +37,7 @@ src/
     importLots.ts   Lots d'import : brouillon → validation / annulation
     profilsImport.ts
     demo.ts         Données de démonstration
+    cacheCalcul.ts  Historique complet (opérations, dépôts, journées, lots) lu une fois et partagé
     hooks.ts        Hooks React `useLiveQuery` prêts à l'emploi
   export/         CSV (D-10), PDF (jsPDF à la demande), colonnes standard, téléchargement
   ui/             Composants accessibles + hooks d'interface
@@ -287,7 +288,7 @@ Rappels IndexedDB : `null`/`undefined` ne sont pas indexés (`where('supprimeLe'
 | Fonction | Contrat |
 |---|---|
 | `creerDepot(saisie: SaisieDepot, { pieceJointe?: Blob \| File })` | Somme de la répartition = montant (sinon `ErreurValidation` sur `repartition`), opérateur unique par ligne, compte masqué automatiquement, justificatif écrit dans la même transaction. Verrou. |
-| `modifierDepot(id, modifs: Partial<SaisieDepot>, { versionAttendue?, pieceJointe?: Blob \| null })` | `pieceJointe` : Blob = remplacer, `null` = retirer, absent = inchangé. |
+| `modifierDepot(id, modifs: ModificationsDepot, { versionAttendue?, pieceJointe?: Blob \| null })` | Champ absent = inchangé ; champ facultatif à `null` = effacé (`CHAMPS_DEPOT_EFFACABLES` : `reference`, `banque`, `compteMasque`, `commentaire`) ; `null` sur un champ obligatoire = `ErreurValidation`. `pieceJointe` : Blob = remplacer, `null` = retirer, absent = inchangé. |
 | `annulerDepot(id, motif)`, `supprimerDepot(id)`, `restaurerDepot(id)`, `purgerDepots(ids)`, `purgerDepot(id)` | Comme les opérations (la purge supprime aussi le justificatif). |
 | `obtenirDepot(id)`, `listerDepots(filtres?, { offset?, limite?, croissant? })`, `predicatDepots(filtres)`, `listerTousDepots()`, `decrireDepot(d)` | `FiltresDepots = { debut?, fin?, operateurs? (au moins une ligne), statuts?, texte? (référence, banque, commentaire), supprimees? }`. |
 | `preparerPieceJointe(fichier, nom?)`, `ajouterPieceJointe(fichier, nom?)`, `obtenirPieceJointe(id)`, `supprimerPieceJointe(id)`, `TYPES_PIECE_JOINTE_ACCEPTES` (`'image/*,application/pdf'`), `TAILLE_MAX_PIECE_JOINTE_OCTETS` | Image ou PDF, ≤ 10 Mo. Affichage : `URL.createObjectURL(pj.contenu)` (+ `revokeObjectURL`). La CSP autorise `blob:` pour les images ; pour un PDF, proposer « Ouvrir » (nouvel onglet) ou « Télécharger », **pas d'iframe**. |
@@ -306,7 +307,7 @@ Rappels IndexedDB : `null`/`undefined` ne sont pas indexés (`where('supprimeLe'
 **Verrou** : toute création/modification/annulation/suppression/restauration d'opération ou de dépôt daté d'un jour clôturé — y compris un déplacement vers ou depuis ce jour — lève `ErreurJourneeCloturee`, tout comme la validation/annulation d'un lot d'import qui touche ce jour.
 
 ### 6.7 `audit.ts`
-`journaliser({ action, entite, entiteId?, resume, avant?, apres? })` (événement libre, sa propre transaction), `journaliserExport({ format: 'csv'|'pdf'|'json'|'zip', objet, nombreLignes, filtres? })`, `listerAudit(filtres?, pagination?)` (du plus récent au plus ancien ; `FiltresAudit = { debut?, fin?, actions?, entites?, entiteId?, texte? }`), `historiqueEntite(entite, entiteId)` (chronologique). Aucune fonction de modification ou de suppression : le journal est append-only.
+`journaliser({ action, entite, entiteId?, resume, avant?, apres? })` (événement libre, sa propre transaction), `journaliserExport({ format: 'csv'|'pdf'|'json'|'zip', objet, nombreLignes, filtres? })`, `listerAudit(filtres?, pagination?)` (du plus récent au plus ancien ; `FiltresAudit = { debut?, fin?, actions?, entites?, entiteId?, texte?, poste? }` ; `poste` : contient, sans accents ni casse, appliqué par la requête comme les autres filtres), `historiqueEntite(entite, entiteId)` (chronologique). Aucune fonction de modification ou de suppression : le journal est append-only.
 
 ### 6.8 `parametres.ts`
 `lireParametres()` (complétés par les défauts), `mettreAJourParametres(modifs, { action?, resume? })` (validation Zod complète, audit avec le hachage du PIN masqué, outbox, version+1), `parametresPourAudit(p)`.
@@ -319,10 +320,12 @@ Rappels IndexedDB : `null`/`undefined` ne sont pas indexés (`where('supprimeLe'
 - Profils : `creerProfil(donnees, { id? })` (id fixe pour les prédéfinis), `modifierProfil(id, modifs)`, `supprimerProfil(id)` (refusé si `predefini`), `obtenirProfil(id)`, `listerProfils()` (tri alphabétique), `type DonneesProfil`.
 
 ### 6.10 `demo.ts`
-`chargerDonneesDemo({ maintenant? }) → { operations, depots, journeesCloturees }` : ~30 jours réalistes (≈ 350 opérations) sur les 3 opérateurs, dépôts lundi/mercredi/vendredi, journées passées clôturées sauf la veille, **un écart** (J-6, WU −20 €), **un doublon fort** (même MTCN, J-4), un brouillon du jour. Déterministe. Lève `ErreurDonneesExistantes` si des opérations existent. À proposer quand `useNombreOperations() === 0`.
+`chargerDonneesDemo({ maintenant? }) → { operations, depots, journeesCloturees }` : ~30 jours réalistes (≈ 350 opérations) sur les 3 opérateurs, dépôts lundi/mercredi/vendredi, journées passées clôturées sauf la veille, **un écart** (J-6, WU −20 €), **un doublon fort** (même MTCN, J-4), un brouillon du jour. Journal d'audit rempli comme si l'application avait servi : une création par opération et par dépôt, « balances constatées » et « clôture » par journée clôturée (datées de l'événement), plus une entrée « Chargement des données de démonstration ». Déterministe. Lève `ErreurDonneesExistantes` si des opérations existent. À proposer quand `useNombreOperations() === 0`.
 
 ### 6.11 `hooks.ts` (réactifs : toute écriture rafraîchit les composants, même depuis un autre onglet)
 Convention : `undefined` = chargement ; `null` = introuvable (hooks par id). Les objets de filtres sont comparés par valeur.
+
+Les hooks de calcul (balances, journal, récapitulatif, comparaisons, alertes) et les totaux / recherches de pages lisent l'historique via `cacheCalcul.ts` : `operationsPourCalcul()`, `depotsPourCalcul()`, `journeesPourCalcul()`, `lotsPourCalcul()` renvoient un tableau **partagé** (ne pas le modifier), lu une seule fois et invalidé par l'événement Dexie `storagemutated` (écritures locales et des autres onglets). Ils enregistrent eux-mêmes la dépendance de la requête réactive appelante (un `count()` sur la table). Pour un nouveau calcul sur tout l'historique, utilisez-les plutôt que `db.operations.toArray()` : voir `docs/PERFORMANCE.md`.
 
 | Hook | Retour |
 |---|---|
@@ -378,10 +381,11 @@ Convention : `undefined` = chargement ; `null` = introuvable (hooks par id). Les
 | `Dialogue` (`Dialogue.tsx`) | `ouvert`, `onFermer`, `titre`, `description?`, `children`, `actions?`, `variante?: 'centre' \| 'feuille'`, `taille?: 'normal' \| 'large'`, `fermerAuClicExterieur?`. `<dialog>` natif, focus initial (`[data-autofocus]`, sinon 1er champ, sinon `[data-action-principale]`), Échap, focus rendu. Le contenu n'est monté que si `ouvert`. |
 | `ConfirmerDialogue` | `ouvert`, `onFermer`, `titre`, `message`, `libelleConfirmer?`, `libelleAnnuler?`, `variante?: 'danger' \| 'principal'`, `justification?: { libelle, minimum, aide? }`, `onConfirmer(justification) => void \| Promise`. Erreur affichée dans le dialogue ; fermeture auto en cas de succès. |
 | `DialogueQuitter` (`DialogueQuitter.tsx`) | `modifie`, `message?` — à placer dans les pages de saisie. |
-| `FournisseurToasts` / `useToast()` (`Toasts.tsx`) | `toast.succes(msg, { action?, duree? })`, `toast.erreur(…)`, `toast.info(…)`, `toast.fermer(id)`. Déjà monté dans `main.tsx`. |
+| `FournisseurToasts` / `useToast()` (`Toasts.tsx`) | `toast.succes(msg, { action?, duree? })`, `toast.erreur(…)`, `toast.info(…)`, `toast.fermer(id)`. Déjà monté dans `main.tsx`. Conteneur en `popover="manual"` (couche supérieure) replacé au-dessus d'un dialogue modal ouvert ; le message est aussi annoncé dans la région `aria-live` interne du dialogue (le reste de la page y est inerte). |
+| `ActionsRepliees` (`ActionsRepliees.tsx`) | `libelle` (nom accessible du bouton « ⋯ »), `children` (boutons). Divulgation (`aria-expanded`) : le panneau s'ouvre sous la ligne (parent en `flex-wrap`). Pour les lignes compactes sur mobile. |
 | `EtatVide` (`Etats.tsx`) | `titre`, `message?`, `action?`, `icone?`. |
 | `Squelette` | `lignes?`, `libelle?` (lu : « Chargement… »). |
-| `Tableau<T>` (`Tableau.tsx`) | `colonnes: { cle, entete, rendu(ligne), alignement?, masquerSurMobile?, classe? }[]`, `lignes`, `cleLigne`, `legende` (caption), `legendeVisible?`, `vide?`, `lienLigne?` (1re colonne → lien), `titreCarte?`, `classeLigne?`. Tableau ≥ 768 px, cartes en dessous. |
+| `Tableau<T>` (`Tableau.tsx`) | `colonnes: { cle, entete, rendu(ligne), alignement?, masquerSurMobile?, classe? }[]`, `lignes`, `cleLigne`, `legende` (caption), `legendeVisible?`, `vide?`, `lienLigne?` (1re colonne → lien), `titreCarte?`, `classeLigne?`, `ligneMobile?(ligne)` (rendu compact d'une ligne sur mobile à la place de la carte détaillée, ex. opérations du jour). Tableau ≥ 768 px, cartes en dessous. |
 | `Pagination` (`Navigation.tsx`) | `total`, `offset`, `limite`, `onChange(offset)`, `libelleElements?`. |
 | `Onglets<I>` | `onglets: { id, libelle, compteur? }[]`, `actif`, `onChange(id)`, `libelle`, `children` (panneau actif). Flèches, Début, Fin. |
 | `EnTetePage` | `titre` (h1, met à jour `document.title`), `description?`, `actions?`, `retour?: { vers, libelle }`. **Chaque page commence par lui.** |
@@ -392,6 +396,11 @@ Hooks (`ui/hooks.ts`) :
 - `useBrouillonFormulaire<T>(cle, valeurInitiale, { delaiMs? }) → { valeur, setValeur, restaure, restaureLe, modifie, effacer }` — `localStorage` (`compta-transfert:brouillon:<cle>`), valeurs JSON. Utilisez une clé distincte par formulaire (`'operation-nouvelle'`, `` `operation-${id}` ``…).
 - `useAvertissementQuitter(modifie) → { navigationBloquee, confirmerNavigation, annulerNavigation }` (utilisé par `DialogueQuitter`).
 - `useEnLigne(): boolean`.
+- `useJourCourant(): Jour` — jour local courant, réactif (passe au lendemain à minuit et au retour sur l'onglet). Pour tout affichage « aujourd'hui » d'un écran qui reste ouvert.
+
+Typographie : `typographie(texte)` (`domaine/texte.ts`) place les espaces insécables françaises (avant « : », « ; ? ! », dans « … », avant « € »). Elle est appliquée automatiquement aux chaînes passées à `EnTetePage` (description), `EtatVide`, aux aides et erreurs des champs, aux dialogues (description, message de confirmation) et aux toasts.
+
+`pileDialogues.ts` : pile des `<dialog>` modaux ouverts (tenue par `Dialogue`), consultée par les toasts.
 
 ---
 
@@ -511,3 +520,8 @@ npm run verifier    # les quatre premières d'un coup
 - Fuseau des tests : `Europe/Paris` (fixé dans `vitest.config.ts`). Fausse date : `vi.useFakeTimers({ toFake: ['Date'] })` (n'immobilise pas Dexie).
 - Composants avec liens : enveloppez dans `<MemoryRouter>` ; avec `useBlocker`/`DialogueQuitter`, utilisez `createMemoryRouter` + `RouterProvider`.
 - E2E : `e2e/*.spec.ts`, `@playwright/test` **1.63.0 exactement** (navigateur préinstallé ; ne lancez jamais `playwright install`). La base IndexedDB est propre à chaque contexte de navigateur.
+  - Importez `test`/`expect` depuis `e2e/fixtures.ts` : l'horloge démarre au **mardi 1er décembre 2026, 16 h 30 (Paris)** et s'écoule ensuite normalement (`page.clock.install`), pour que « aujourd'hui » et les données de démonstration soient identiques quelle que soit l'heure d'exécution ; `test.use({ maintenant: '…' })` pour une autre date (ex. passage de minuit).
+  - Service worker **bloqué** par défaut (`playwright.config.ts`) ; `test.use({ serviceWorkers: 'allow' })` dans les specs qui le concernent (fumée, hors ligne).
+  - Utilitaires dans `e2e/outils.ts` : `chargerDemo`, `saisirOperation`, `choisirOption` (radios habillées), `ligneVisible` / `lignesTableau` (tableau PC ou cartes mobile), `carte`, `confirmerDialogue`, `verifierBalances…`, `attendrePageChargee`.
+  - Fichiers à joindre : transmettez un contenu (`{ name, mimeType, buffer }`) plutôt qu'un chemin — Chromium ignore silencieusement un chemin contenant des caractères accentués (cas des dossiers `test-results/` nommés d'après le titre du test).
+- Performance (50 000 opérations) : `npm run perf` (`playwright.perf.config.ts`, `e2e/perf/`), hors de `npm run e2e`. Résultats et méthode : `docs/PERFORMANCE.md`.

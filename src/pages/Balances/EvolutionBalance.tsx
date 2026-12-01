@@ -10,7 +10,16 @@ import { Carte } from '@/ui/Carte';
 import { EtatVide, Squelette } from '@/ui/Etats';
 import { SERIES_BALANCE, type CleSerie, type PointGraphique } from './series';
 
-const GraphiqueBalance = lazy(() => import('./GraphiqueBalance'));
+const chargerGraphique = () => import('./GraphiqueBalance');
+const GraphiqueBalance = lazy(chargerGraphique);
+
+/**
+ * Lance le chargement du graphique (Recharts, ≈ 400 Ko) sans attendre les données : il se fait
+ * pendant la lecture de l'historique au lieu de s'y ajouter. Appelé à l'ouverture de la page.
+ */
+export function prechargerGraphique(): void {
+  void chargerGraphique().catch(() => undefined);
+}
 
 export type Granularite = 'jour' | 'semaine' | 'mois';
 

@@ -2,16 +2,19 @@
  * Données de démonstration : ~30 jours d'activité réaliste sur les trois opérateurs, des dépôts
  * réguliers, des journées clôturées (dont une avec un écart) et un doublon (même MTCN).
  * Générées de façon déterministe (graine fixe). Refusé si la base contient déjà des opérations.
+ * Le journal d'audit reçoit l'historique simulé de chaque élément (daté de l'événement) et une
+ * entrée « Chargement des données de démonstration ».
  */
 import { indexBalancesParJour } from '@/domaine/calculs/balances';
-import { aujourdhui, dateHeureLocaleVersIso, decalerJour, jourVersDate, type Jour } from '@/domaine/dates';
+import { aujourdhui, dateHeureLocaleVersIso, decalerJour, formaterJour, jourVersDate, type Jour } from '@/domaine/dates';
 import { parametresParDefaut } from '@/domaine/parametres';
 import type { SaisieOperation } from '@/domaine/schemas';
 import { OPERATEURS, type Depot, type Journee, type Operateur, type Operation } from '@/domaine/types';
-import { ecrireAudit, ecrireOutbox, genererId, TABLES_TRACE } from './commun';
+import { ecrireAudit, ecrireOutbox, genererId, TABLES_TRACE, type EntreeAuditSaisie } from './commun';
 import { db } from './db';
 import { ErreurDonneesExistantes } from './erreurs';
-import { construireOperation } from './operations';
+import { decrireDepot } from './depots';
+import { construireOperation, decrireOperation } from './operations';
 import { lireParametres } from './parametres';
 
 export interface ResultatDemo {
@@ -219,6 +222,32 @@ export async function chargerDonneesDemo(options: { maintenant?: Date } = {}): P
     for (const o of operations) await ecrireOutbox(ctx, 'operation', o.id, 'upsert', o.version);
     for (const d of depots) await ecrireOutbox(ctx, 'depot', d.id, 'upsert', d.version);
     for (const j of journees) await ecrireOutbox(ctx, 'journee', j.jour, 'upsert', j.version);
+
+    // Historique simulé, daté de chaque événement : chaque élément de démonstration a ainsi un
+    // historique consultable (détail d'une opération, d'un dépôt, d'une journée), comme en vrai.
+    const evenements: { horodatage: string; entree: EntreeAuditSaisie }[] = [
+      ...operations.map((o) => ({
+        horodatage: o.creeLe,
+        entree: { action: 'creation' as const, entite: 'operation' as const, entiteId: o.id, resume: `Création : ${decrireOperation(o)} (démonstration)`, apres: o },
+      })),
+      ...depots.map((d) => ({
+        horodatage: d.creeLe,
+        entree: { action: 'creation' as const, entite: 'depot' as const, entiteId: d.id, resume: `Création : ${decrireDepot(d)} (démonstration)`, apres: d },
+      })),
+      ...journees.flatMap((j) => [
+        {
+          horodatage: j.clotureeLe ?? j.modifieLe,
+          entree: { action: 'saisie_constatee' as const, entite: 'journee' as const, entiteId: j.jour, resume: `Balances constatées du ${formaterJour(j.jour)} (démonstration)` },
+        },
+        {
+          horodatage: j.clotureeLe ?? j.modifieLe,
+          entree: { action: 'cloture' as const, entite: 'journee' as const, entiteId: j.jour, resume: `Clôture de la journée du ${formaterJour(j.jour)} (démonstration)`, apres: j },
+        },
+      ]),
+    ];
+    evenements.sort((a, b) => (a.horodatage < b.horodatage ? -1 : a.horodatage > b.horodatage ? 1 : 0));
+    for (const { horodatage, entree } of evenements) await ecrireAudit({ poste, maintenant: horodatage }, entree);
+
     await ecrireAudit(ctx, {
       action: 'import',
       entite: 'systeme',

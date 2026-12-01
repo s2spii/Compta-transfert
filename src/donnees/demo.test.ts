@@ -4,6 +4,7 @@ import { detecterAlertes } from '@/domaine/alertes';
 import { calculerBalances } from '@/domaine/calculs/balances';
 import { viderBase, db } from './db';
 import { chargerDonneesDemo } from './demo';
+import { historiqueEntite } from './audit';
 import { ErreurDonneesExistantes } from './erreurs';
 import { lireParametres } from './parametres';
 
@@ -38,7 +39,28 @@ describe('chargerDonneesDemo', () => {
 
     const balances = calculerBalances(operations, await db.depots.toArray(), await lireParametres());
     expect(Number.isInteger(balances.globaleCentimes)).toBe(true);
-    expect(await db.audit.count()).toBe(1);
+    // Historique complet : une création par opération et par dépôt, saisie constatée + clôture par
+    // journée clôturée, et l'entrée « Chargement des données de démonstration ».
+    expect(await db.audit.count()).toBe(resultat.operations + resultat.depots + 2 * resultat.journeesCloturees + 1);
+    const [recente] = await db.audit.orderBy('id').reverse().limit(1).toArray();
+    expect(recente).toMatchObject({ action: 'import', entite: 'systeme', horodatage: maintenant.toISOString() });
+    expect(recente?.resume).toMatch(/^Chargement des données de démonstration/);
+  });
+
+  it('donne un historique à chaque opération, dépôt et journée clôturée', async () => {
+    await chargerDonneesDemo({ maintenant });
+    const [operation] = await db.operations.limit(1).toArray();
+    const historiqueOp = await historiqueEntite('operation', operation!.id);
+    expect(historiqueOp).toHaveLength(1);
+    expect(historiqueOp[0]).toMatchObject({ action: 'creation', horodatage: operation!.creeLe, poste: operation!.creePar });
+    expect(historiqueOp[0]?.resume).toMatch(/^Création : .*\(démonstration\)$/);
+
+    const [depot] = await db.depots.limit(1).toArray();
+    expect(await historiqueEntite('depot', depot!.id)).toHaveLength(1);
+
+    const [journee] = await db.journees.where('statut').equals('cloturee').limit(1).toArray();
+    const historiqueJour = await historiqueEntite('journee', journee!.jour);
+    expect(historiqueJour.map((e) => e.action)).toEqual(['saisie_constatee', 'cloture']);
   });
 
   it('est déterministe', async () => {

@@ -6,12 +6,13 @@ import { clsx } from 'clsx';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { chemins } from '@/chemins';
-import { aujourdhui, dateHeureLocaleVersIso, estJourValide, jourLocal, maintenantIso, type Jour } from '@/domaine/dates';
+import { aujourdhui, dateHeureLocaleVersIso, estJourValide, formaterJour, jourLocal, maintenantIso, type Jour } from '@/domaine/dates';
 import { formaterMontant } from '@/domaine/montants';
 import { LIBELLES_OPERATEUR, masquerCompte, OPERATEURS_ORDONNES } from '@/domaine/operateurs';
 import type { SaisieDepot } from '@/domaine/schemas';
+import { nettoyerTexte } from '@/domaine/texte';
 import type { Depot, Operateur } from '@/domaine/types';
-import { creerDepot, modifierDepot } from '@/donnees/depots';
+import { creerDepot, modifierDepot, type ModificationsDepot } from '@/donnees/depots';
 import { ErreurJourneeCloturee, ErreurValidation, messageErreur } from '@/donnees/erreurs';
 import { useJournee, useParametres, usePieceJointe } from '@/donnees/hooks';
 import { Bouton } from '@/ui/Bouton';
@@ -120,27 +121,37 @@ export function FormulaireDepot({ depot, jour, onTermine, onAnnuler }: Propriete
     if (Object.keys(locales).length > 0 || !v.dateHeure || v.montantCentimes === null) return;
 
     const repartition = v.mode === 'unique' ? [{ operateur: v.operateur, montantCentimes: v.montantCentimes }] : lignesRepartition(v.parts);
-    const saisie: SaisieDepot = {
-      dateHeure: v.dateHeure,
-      montantCentimes: v.montantCentimes,
-      repartition,
-      reference: v.reference,
-      banque: v.banque,
-      commentaire: v.commentaire,
-    };
     // Le repository masque aussi le compte, mais on ne lui transmet que la forme masquée.
     const masque = masquerCompte(compte);
-    if (masque !== undefined && masque !== depot?.compteMasque) saisie.compteMasque = masque;
 
     setEnCours(true);
     try {
       if (depot) {
-        await modifierDepot(depot.id, saisie, {
+        // Un champ facultatif vidé est effacé explicitement (`null`), y compris le compte.
+        const modifications: ModificationsDepot = {
+          dateHeure: v.dateHeure,
+          montantCentimes: v.montantCentimes,
+          repartition,
+          reference: nettoyerTexte(v.reference) ?? null,
+          banque: nettoyerTexte(v.banque) ?? null,
+          commentaire: nettoyerTexte(v.commentaire) ?? null,
+          compteMasque: masque ?? null,
+        };
+        await modifierDepot(depot.id, modifications, {
           versionAttendue: depot.version,
           ...(fichier ? { pieceJointe: fichier } : retirerExistant ? { pieceJointe: null } : {}),
         });
         toast.succes('Dépôt modifié');
       } else {
+        const saisie: SaisieDepot = {
+          dateHeure: v.dateHeure,
+          montantCentimes: v.montantCentimes,
+          repartition,
+          reference: v.reference,
+          banque: v.banque,
+          commentaire: v.commentaire,
+          ...(masque !== undefined ? { compteMasque: masque } : {}),
+        };
         await creerDepot(saisie, fichier ? { pieceJointe: fichier } : {});
         toast.succes('Dépôt enregistré');
       }
@@ -166,7 +177,7 @@ export function FormulaireDepot({ depot, jour, onTermine, onAnnuler }: Propriete
 
       {clotureee ? (
         <p role="alert" className="rounded-champ border border-critique bg-critique-fond px-3 py-2 font-semibold text-critique">
-          La journée du {jourSaisi.split('-').reverse().join('/')} est clôturée : ce dépôt ne peut pas y être daté. Choisissez un autre jour ou rouvrez la journée.
+          La journée du {formaterJour(jourSaisi, 'court')} est clôturée : ce dépôt ne peut pas y être daté. Choisissez un autre jour ou rouvrez la journée.
         </p>
       ) : null}
 

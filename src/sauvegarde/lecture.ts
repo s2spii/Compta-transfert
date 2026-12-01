@@ -29,6 +29,7 @@ import {
   FORMAT_SAUVEGARDE,
   LIBELLES_TABLES,
   TABLES_SAUVEGARDEES,
+  TAILLE_MAX_SAUVEGARDE_OCTETS,
   VERSION_FORMAT_SAUVEGARDE,
   type DonneesTables,
   type MetaSauvegarde,
@@ -288,6 +289,13 @@ async function lireZip(octets: Uint8Array<ArrayBuffer>): Promise<SauvegardeValid
  * demander le mot de passe puis appeler `dechiffrerFichierSauvegarde`).
  */
 export async function lireFichierSauvegarde(fichier: Blob): Promise<FichierSauvegarde> {
+  // Refus AVANT toute lecture : un fichier énorme saturerait la mémoire de l'appareil.
+  if (fichier.size > TAILLE_MAX_SAUVEGARDE_OCTETS) {
+    const mo = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 }).format(fichier.size / (1024 * 1024));
+    throw new ErreurValidation(
+      `Fichier trop volumineux (${mo}\u00a0Mo) : une sauvegarde Compta-Transfert fait au plus 200\u00a0Mo. Vérifiez que vous avez choisi le bon fichier.`,
+    );
+  }
   const octets = new Uint8Array(await fichier.arrayBuffer());
   if (estZip(octets)) return { chiffre: false, sauvegarde: await lireZip(octets) };
   const brut = analyserJson(octets);

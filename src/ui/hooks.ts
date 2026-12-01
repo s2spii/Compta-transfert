@@ -3,6 +3,7 @@
  */
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Dispatch, type SetStateAction } from 'react';
 import { useBlocker } from 'react-router';
+import { aujourdhui, type Jour } from '@/domaine/dates';
 
 // ─── Brouillon de formulaire (D-11) ─────────────────────────────────────────
 
@@ -145,4 +146,24 @@ export function useEnLigne(): boolean {
     () => navigator.onLine,
     () => true,
   );
+}
+
+// ─── Jour courant (se met à jour à minuit) ──────────────────────────────────
+
+function abonnerJour(rappel: () => void): () => void {
+  // Vérification chaque minute, et au retour sur l'onglet (appareil sorti de veille).
+  const minuterie = setInterval(rappel, 60_000);
+  document.addEventListener('visibilitychange', rappel);
+  return () => {
+    clearInterval(minuterie);
+    document.removeEventListener('visibilitychange', rappel);
+  };
+}
+
+/**
+ * Jour local courant (`YYYY-MM-DD`), réactif : passe au jour suivant après minuit sans
+ * rechargement (l'application reste souvent ouverte toute la journée sur la caisse).
+ */
+export function useJourCourant(): Jour {
+  return useSyncExternalStore(abonnerJour, () => aujourdhui(), () => aujourdhui());
 }

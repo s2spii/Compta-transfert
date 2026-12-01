@@ -4,7 +4,8 @@
  */
 import { useLiveQuery } from 'dexie-react-hooks';
 import { estOperationComptee, variationOperation } from '@/domaine/calculs/balances';
-import { listerOperations, type FiltresOperations } from '@/donnees/operations';
+import { operationsPourCalcul } from '@/donnees/cacheCalcul';
+import { predicatOperations, type FiltresOperations } from '@/donnees/operations';
 import { lireParametres } from '@/donnees/parametres';
 
 export interface TotauxOperations {
@@ -15,12 +16,20 @@ export interface TotauxOperations {
   impactNetCentimes: number;
 }
 
-export function useTotauxOperations(filtres: FiltresOperations): TotauxOperations | undefined {
+/**
+ * `actif` : tant qu'il est faux, rien n'est lu (résultat `undefined`). La page l'active une fois la
+ * liste affichée : la lecture de tout l'historique ne retarde pas l'affichage de la page de résultats
+ * (IndexedDB traite les lectures l'une après l'autre).
+ */
+export function useTotauxOperations(filtres: FiltresOperations, actif = true): TotauxOperations | undefined {
   const cle = JSON.stringify(filtres);
   return useLiveQuery(async () => {
-    const [page, parametres] = await Promise.all([listerOperations(filtres, { limite: Number.MAX_SAFE_INTEGER }), lireParametres()]);
-    const totaux: TotauxOperations = { nombre: page.total, nombreComptees: 0, envoisCentimes: 0, receptionsCentimes: 0, impactNetCentimes: 0 };
-    for (const op of page.elements) {
+    if (!actif) return undefined;
+    // Toute la sélection, filtrée en mémoire sur les données de calcul partagées (lues une fois).
+    const [operations, parametres] = await Promise.all([operationsPourCalcul(), lireParametres()]);
+    const selection = operations.filter(predicatOperations(filtres));
+    const totaux: TotauxOperations = { nombre: selection.length, nombreComptees: 0, envoisCentimes: 0, receptionsCentimes: 0, impactNetCentimes: 0 };
+    for (const op of selection) {
       if (!estOperationComptee(op, parametres)) continue;
       totaux.nombreComptees += 1;
       if (op.type === 'ENVOI') totaux.envoisCentimes += op.montantCentimes;
@@ -28,5 +37,5 @@ export function useTotauxOperations(filtres: FiltresOperations): TotauxOperation
       totaux.impactNetCentimes += variationOperation(op, parametres);
     }
     return totaux;
-  }, [cle]);
+  }, [cle, actif]);
 }

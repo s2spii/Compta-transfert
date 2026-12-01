@@ -4,6 +4,7 @@
  */
 import { clsx } from 'clsx';
 import { useId, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
+import { typo } from './typographie';
 
 export const CLASSES_SAISIE =
   'block w-full min-h-11 rounded-champ border border-trait-fort bg-surface px-3 py-2 text-base text-encre ' +
@@ -53,12 +54,12 @@ export function Champ({ libelle, aide, erreur, obligatoire = false, libelleMasqu
       })}
       {aide ? (
         <p id={idAide} className="text-sm text-encre-douce">
-          {aide}
+          {typo(aide)}
         </p>
       ) : null}
       {erreur ? (
         <p id={idErreur} className="text-sm font-semibold text-critique">
-          {erreur}
+          {typo(erreur)}
         </p>
       ) : null}
     </div>

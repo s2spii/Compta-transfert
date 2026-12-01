@@ -316,6 +316,21 @@ export interface PaginationOperations extends Pagination {
 }
 
 /** Prédicat en mémoire correspondant aux filtres (réutilisable par d'autres écrans). */
+/**
+ * Texte normalisé dans lequel la recherche cherche (référence, MTCN, client, commentaire, motif).
+ * Mémorisé par objet : les opérations des données de calcul partagées sont stables d'une frappe
+ * à l'autre, la normalisation Unicode n'est donc faite qu'une fois par opération.
+ */
+const contenusRecherche = new WeakMap<Operation, string>();
+function contenuRecherche(op: Operation): string {
+  let contenu = contenusRecherche.get(op);
+  if (contenu === undefined) {
+    contenu = normaliserTexteRecherche([op.reference, op.mtcn, op.client, op.commentaire, op.motifAnnulation].filter(Boolean).join(' '));
+    contenusRecherche.set(op, contenu);
+  }
+  return contenu;
+}
+
 export function predicatOperations(filtres: FiltresOperations): (op: Operation) => boolean {
   const operateurs = filtres.operateurs?.length ? new Set(filtres.operateurs) : null;
   const types = filtres.types?.length ? new Set(filtres.types) : null;
@@ -335,10 +350,7 @@ export function predicatOperations(filtres: FiltresOperations): (op: Operation) 
     if (filtres.montantMaxCentimes !== undefined && op.montantCentimes > filtres.montantMaxCentimes) return false;
     if (filtres.importId !== undefined && op.importId !== filtres.importId) return false;
     if (texte !== '') {
-      const contenu = normaliserTexteRecherche(
-        [op.reference, op.mtcn, op.client, op.commentaire, op.motifAnnulation].filter(Boolean).join(' '),
-      );
-      if (!contenu.includes(texte) && !(texteRef !== '' && op.refNormalisee.includes(texteRef))) return false;
+      if (!contenuRecherche(op).includes(texte) && !(texteRef !== '' && op.refNormalisee.includes(texteRef))) return false;
     }
     return true;
   };
@@ -374,14 +386,63 @@ export async function listerOperations(
     return { elements: tous.slice(offset, offset + limite), total: tous.length, offset, limite };
   }
 
+  // Statuts peu nombreux (brouillons, annulées) : index `[statut+jour]`, sans parcourir tout l'historique.
+  const statuts = filtres.statuts ?? [];
+  if (statuts.length > 0 && !statuts.includes('validee')) {
+    const [bas, haut] = intervalleJours(filtres.debut, filtres.fin);
+    const lots = await Promise.all(
+      statuts.map((statut) => db.operations.where('[statut+jour]').between([statut, bas[0]], [statut, haut[0]], true, true).toArray()),
+    );
+    const tous = lots.flat().filter(predicat).sort(ordreChronologique);
+    if (tri === 'date_desc') tous.reverse();
+    return { elements: tous.slice(offset, offset + limite), total: tous.length, offset, limite };
+  }
+
   let collection = db.operations
     .where('[jour+dateHeure]')
     .between(...intervalleJours(filtres.debut, filtres.fin), true, true)
     .filter(predicat);
   if (tri === 'date_desc') collection = collection.reverse();
-  const total = await collection.count();
+  const total = filtreSurPeriodeEtCorbeilleSeulement(filtres) ? await compterParIndex(filtres) : await collection.count();
   const elements = await collection.offset(offset).limit(limite).toArray();
   return { elements, total, offset, limite };
+}
+
+/** Ordre de l'index `[jour+dateHeure]` (à égalité : clé primaire). */
+function ordreChronologique(a: Operation, b: Operation): number {
+  if (a.jour !== b.jour) return a.jour < b.jour ? -1 : 1;
+  if (a.dateHeure !== b.dateHeure) return a.dateHeure < b.dateHeure ? -1 : 1;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+/** Vrai si seuls la période et le traitement de la corbeille filtrent (cas de la liste non filtrée). */
+function filtreSurPeriodeEtCorbeilleSeulement(filtres: FiltresOperations): boolean {
+  return (
+    !filtres.operateurs?.length &&
+    !filtres.types?.length &&
+    !filtres.statuts?.length &&
+    filtres.montantMinCentimes === undefined &&
+    filtres.montantMaxCentimes === undefined &&
+    !filtres.texte &&
+    filtres.importId === undefined
+  );
+}
+
+/**
+ * Nombre d'opérations d'une période, corbeille exclue, incluse ou seule, par les index : sans
+ * lire les opérations (le comptage avec filtre en mémoire désérialisait tout l'historique).
+ */
+async function compterParIndex(filtres: FiltresOperations): Promise<number> {
+  const supprimees = filtres.supprimees ?? 'exclure';
+  const dansPeriode = supprimees === 'seulement' ? 0 : await db.operations.where('[jour+dateHeure]').between(...intervalleJours(filtres.debut, filtres.fin), true, true).count();
+  if (supprimees === 'inclure') return dansPeriode;
+  // Les opérations en corbeille sont les seules indexées sur `supprimeLe` (null n'est pas indexé).
+  const enCorbeille = await db.operations
+    .where('supprimeLe')
+    .above('')
+    .filter((op) => (filtres.debut === undefined || op.jour >= filtres.debut) && (filtres.fin === undefined || op.jour <= filtres.fin))
+    .count();
+  return supprimees === 'exclure' ? dansPeriode - enCorbeille : enCorbeille;
 }
 
 /** Opérations non supprimées d'un jour (tous statuts), ordre chronologique. */

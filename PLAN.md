@@ -101,5 +101,5 @@ Après chaque lot : `npm run typecheck`, `npm run lint`, `npm test`, `npm run bu
 | 0 — Cadrage | ✅ Terminé | `find-skills` exécuté (registre bloqué → packs GitHub installés), PLAN.md, DECISIONS.md |
 | 1 — Socle | ✅ Terminé | 272 tests verts (domaine 99,5 % de couverture), typecheck/lint/build OK, E2E fumée OK. TypeScript 6.0.3 (typescript-eslint). API : `docs/ARCHITECTURE.md` |
 | 2 — Modules | ✅ Terminé | B, C, D, E, F livrés et commités séparément ; 599 tests verts, typecheck/lint/build OK ; hors-ligne vérifié en conditions réelles par F |
-| 3 — QA / revue | ⏳ En cours | G (E2E, accessibilité, responsive, performance 50 000 opérations, correctifs connus) et H (revue de code indépendante) en parallèle |
-| 4 — Finalisation | ⬜ À faire | |
+| 3 — QA / revue | ✅ Terminé | G : 102 E2E verts (PC + mobile), 0 violation axe serious/critical (56 analyses), aucun débordement à 390 px, performances ×5 à ×100 sur 50 000 opérations (`docs/PERFORMANCE.md`). H : 19 défauts relevés ; I a corrigé les 9 de l'import (D-17) |
+| 4 — Finalisation | ⏳ En cours | J : 10 défauts restants de la revue + suites de I |

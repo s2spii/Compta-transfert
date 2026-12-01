@@ -14,7 +14,7 @@ import { lireParametres, mettreAJourParametres } from '@/donnees/parametres';
 import { creerProfil } from '@/donnees/profilsImport';
 import { ErreurDechiffrement } from '@/securite/chiffrement';
 import { activerPin } from '@/securite/verrouillage';
-import { FORMAT_SAUVEGARDE, TABLES_SAUVEGARDEES } from './format';
+import { FORMAT_SAUVEGARDE, TABLES_SAUVEGARDEES, TAILLE_MAX_SAUVEGARDE_OCTETS } from './format';
 import { enregistrerSauvegardeEffectuee, genererFichierSauvegarde } from './export';
 import { dechiffrerFichierSauvegarde, lireFichierSauvegarde, type FichierSauvegarde } from './lecture';
 import { apercuSauvegarde, restaurerSauvegarde } from './restauration';
@@ -189,6 +189,23 @@ describe('fichiers invalides', () => {
     await expect(promesse).rejects.toBeInstanceOf(ErreurMetier);
     await expect(lireFichierSauvegarde(fichier)).rejects.toThrow(motif);
   }
+
+  it('refuse une archive de plus de 200 Mo sans la lire', async () => {
+    let lu = false;
+    const enorme = {
+      size: TAILLE_MAX_SAUVEGARDE_OCTETS + 1,
+      type: 'application/zip',
+      arrayBuffer: () => {
+        lu = true;
+        return Promise.resolve(new ArrayBuffer(0));
+      },
+    } as unknown as Blob;
+    await expect(lireFichierSauvegarde(enorme)).rejects.toBeInstanceOf(ErreurMetier);
+    await expect(lireFichierSauvegarde(enorme)).rejects.toThrow(/trop volumineux.*200\sMo/i);
+    expect(lu).toBe(false);
+    // La limite elle-même est acceptée.
+    expect(TAILLE_MAX_SAUVEGARDE_OCTETS).toBe(200 * 1024 * 1024);
+  });
 
   it('refuse un fichier qui n’est ni JSON ni ZIP', async () => {
     await refuse(new Blob([new Uint8Array([0, 1, 2, 3, 4, 5])]), /illisible/i);

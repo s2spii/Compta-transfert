@@ -20,6 +20,13 @@ export const FORMAT_SAUVEGARDE = 'compta-transfert-sauvegarde';
 export const VERSION_FORMAT_SAUVEGARDE = 1;
 /** Nom du fichier de données dans une archive ZIP. */
 export const FICHIER_DONNEES_ZIP = 'donnees.json';
+
+/**
+ * Taille maximale d'un fichier de sauvegarde accepté à la restauration (200 Mo). Le fichier est
+ * entièrement chargé en mémoire (puis décompressé et validé) : au-delà, un téléphone risque de
+ * saturer. Une sauvegarde réelle (50 000 opérations + justificatifs) reste bien en dessous.
+ */
+export const TAILLE_MAX_SAUVEGARDE_OCTETS = 200 * 1024 * 1024;
 export const DOSSIER_PIECES_ZIP = 'pieces-jointes/';
 
 export type TableSauvegardee = Exclude<NomTable, 'instantanes'>;

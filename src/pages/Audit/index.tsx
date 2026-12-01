@@ -6,7 +6,6 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { formaterDateHeure } from '@/domaine/dates';
-import { normaliserTexteRecherche } from '@/domaine/texte';
 import { pluriel } from '@/domaine/texte';
 import { ACTIONS_AUDIT, ENTITES_AUDIT, type AuditEntree } from '@/domaine/types';
 import { listerAudit } from '@/donnees/audit';
@@ -38,17 +37,10 @@ const colonnesAudit: ColonneExport<AuditEntree>[] = [
   { entete: 'Résumé', valeur: (e) => e.resume },
 ];
 
-/** Entrées filtrées. Le filtre « poste » est affiné en mémoire (la requête de base ne le connaît pas). */
+/** Entrées filtrées et paginées (tous les filtres, poste compris, sont appliqués par la requête). */
 function useJournal(f: FiltresAuditUrl, offset: number) {
   const cle = JSON.stringify([f, offset]);
-  return useLiveQuery(async () => {
-    const requete = filtresVersRequete(f);
-    if (f.poste === '') return listerAudit(requete, { offset, limite: TAILLE_PAGE });
-    const tout = await listerAudit(requete, { limite: TOUT });
-    const poste = normaliserTexteRecherche(f.poste);
-    const filtrees = tout.elements.filter((e) => normaliserTexteRecherche(e.poste).includes(poste));
-    return { elements: filtrees.slice(offset, offset + TAILLE_PAGE), total: filtrees.length, offset, limite: TAILLE_PAGE };
-  }, [cle]);
+  return useLiveQuery(() => listerAudit(filtresVersRequete(f), { offset, limite: TAILLE_PAGE }), [cle]);
 }
 
 function DetailAvecEntite({ entree }: { entree: AuditEntree }) {
@@ -117,9 +109,7 @@ export default function PageAudit() {
   async function exporter() {
     setExport(true);
     try {
-      const requete = filtresVersRequete(filtres);
-      const tout = await listerAudit(requete, { limite: TOUT });
-      const lignes = filtres.poste === '' ? tout.elements : tout.elements.filter((e) => normaliserTexteRecherche(e.poste).includes(normaliserTexteRecherche(filtres.poste)));
+      const lignes = (await listerAudit(filtresVersRequete(filtres), { limite: TOUT })).elements;
       await exporterCsv({ colonnes: colonnesAudit, lignes, nomFichier: 'Journal d’audit', objet: 'journal d’audit', filtres });
       toast.succes(`Journal exporté (${pluriel(lignes.length, 'entrée')})`);
     } catch (e) {

@@ -10,6 +10,8 @@ import {
   listerOperations,
   listerOperationsDuJour,
   modifierOperation,
+  predicatOperations,
+  type FiltresOperations,
   obtenirOperation,
   purgerOperation,
   purgerOperations,
@@ -222,6 +224,43 @@ describe('listerOperations', () => {
     await creerOperation(saisie({ dateHeure: '2026-11-29T09:00:00.000Z', operateur: 'RIA', type: 'RECEPTION', montantCentimes: 12_000, mtcn: '555-111' }));
     await creerOperation(saisie({ dateHeure: '2026-11-30T09:00:00.000Z', operateur: 'MG', montantCentimes: 30_000, statut: 'brouillon' }));
     await creerOperation(saisie({ dateHeure: '2026-11-30T15:00:00.000Z', operateur: 'WU', montantCentimes: 800, commentaire: 'Remboursement partiel' }));
+  });
+
+  it('donne les mêmes éléments, ordre et total que le filtre en mémoire (chemins indexés compris)', async () => {
+    // Jeu varié : statuts, corbeille, plusieurs opérations à la même heure, plusieurs jours.
+    const a = await creerOperation(saisie({ dateHeure: '2026-11-29T09:00:00.000Z', operateur: 'MG', statut: 'brouillon' }));
+    const b = await creerOperation(saisie({ dateHeure: '2026-11-30T15:00:00.000Z', operateur: 'RIA' }));
+    const c = await creerOperation(saisie({ dateHeure: '2026-11-27T08:00:00.000Z', operateur: 'WU', statut: 'brouillon' }));
+    await annulerOperation(b.id, 'Erreur de saisie');
+    await supprimerOperation(a.id);
+    await supprimerOperation(c.id);
+    const toutes = await db.operations.toArray();
+    const ordre = (x: { jour: string; dateHeure: string; id: string }, y: { jour: string; dateHeure: string; id: string }) =>
+      y.jour.localeCompare(x.jour) || y.dateHeure.localeCompare(x.dateHeure) || (y.id < x.id ? -1 : y.id > x.id ? 1 : 0);
+    const cas: FiltresOperations[] = [
+      {},
+      { supprimees: 'inclure' },
+      { supprimees: 'seulement' },
+      { debut: '2026-11-29' },
+      { debut: '2026-11-28', fin: '2026-11-29', supprimees: 'seulement' },
+      { statuts: ['brouillon'] },
+      { statuts: ['brouillon'], supprimees: 'inclure' },
+      { statuts: ['annulee', 'brouillon'], fin: '2026-11-30' },
+      { statuts: ['validee'] },
+      { statuts: ['brouillon'], operateurs: ['MG'], supprimees: 'inclure' },
+    ];
+    for (const filtres of cas) {
+      for (const pagination of [{}, { offset: 1, limite: 2 }, { tri: 'date_asc' as const, limite: 3 }]) {
+        const attendu = toutes.filter(predicatOperations(filtres)).sort(ordre);
+        if (pagination.tri === 'date_asc') attendu.reverse();
+        const offset = pagination.offset ?? 0;
+        const limite = pagination.limite ?? 50;
+        const page = await listerOperations(filtres, pagination);
+        const contexte = JSON.stringify({ filtres, pagination });
+        expect(page.total, contexte).toBe(attendu.length);
+        expect(page.elements.map((o) => o.id), contexte).toEqual(attendu.slice(offset, offset + limite).map((o) => o.id));
+      }
+    }
   });
 
   it('trie par date décroissante par défaut et pagine avec le total', async () => {

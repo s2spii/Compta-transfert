@@ -8,6 +8,8 @@ import { messageErreur } from '@/donnees/erreurs';
 import { Bouton } from './Bouton';
 import { ZoneTexte } from './Champ';
 import { IconeFermer } from './icones';
+import { depilerDialogue, empilerDialogue } from './pileDialogues';
+import { typo } from './typographie';
 
 export interface ProprietesDialogue {
   ouvert: boolean;
@@ -54,6 +56,7 @@ export function Dialogue({
       } else {
         dialogue.setAttribute('open', '');
       }
+      empilerDialogue(dialogue);
       const cible =
         dialogue.querySelector<HTMLElement>('[data-autofocus]') ??
         dialogue.querySelector<HTMLElement>('input:not([type=hidden]), select, textarea') ??
@@ -64,9 +67,18 @@ export function Dialogue({
     if (dialogue.open || dialogue.hasAttribute('open')) {
       if (typeof dialogue.close === 'function') dialogue.close();
       else dialogue.removeAttribute('open');
+      depilerDialogue(dialogue);
       declencheur.current?.focus();
     }
   }, [ouvert]);
+
+  // Démontage pendant l'ouverture (navigation) : le dialogue quitte la pile.
+  useEffect(() => {
+    const dialogue = ref.current;
+    return () => {
+      if (dialogue) depilerDialogue(dialogue);
+    };
+  }, []);
 
   useEffect(() => {
     const dialogue = ref.current;
@@ -107,6 +119,10 @@ export function Dialogue({
     >
       {ouvert ? (
         <div className="flex max-h-[85dvh] flex-col">
+          {/* Annonces des notifications émises pendant l'ouverture : hors du dialogue, la page est
+              inerte pour les lecteurs d'écran (voir `Toasts.tsx`). */}
+          <div className="sr-only" aria-live="polite" data-annonces="polite" />
+          <div className="sr-only" aria-live="assertive" data-annonces="assertive" />
           <header className="flex items-start justify-between gap-3 border-b border-trait px-5 py-4">
             <div className="flex flex-col gap-1">
               <h2 id={`${id}-titre`} className="text-xl font-bold leading-tight">
@@ -114,13 +130,13 @@ export function Dialogue({
               </h2>
               {description ? (
                 <p id={`${id}-description`} className="text-encre-douce">
-                  {description}
+                  {typo(description)}
                 </p>
               ) : null}
             </div>
             <Bouton variante="discret" aria-label="Fermer" onClick={onFermer} className="-mr-2 -mt-1 shrink-0" icone={<IconeFermer />} />
           </header>
-          {children ? <div className="overflow-y-auto px-5 py-4">{children}</div> : null}
+          {children ? <div className="overflow-y-auto overscroll-contain px-5 py-4">{children}</div> : null}
           {actions ? <footer className="flex flex-wrap justify-end gap-2 border-t border-trait px-5 py-3 zone-securisee-bas">{actions}</footer> : null}
         </div>
       ) : null}
@@ -215,7 +231,7 @@ export function ConfirmerDialogue({
       }
     >
       <div className="flex flex-col gap-4">
-        <div>{message}</div>
+        <div>{typo(message)}</div>
         {justification ? (
           <ZoneTexte
             libelle={justification.libelle}

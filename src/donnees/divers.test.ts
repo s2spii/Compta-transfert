@@ -59,6 +59,23 @@ describe('audit', () => {
     expect((await listerAudit({ fin: '2000-01-01' })).total).toBe(0);
     expect(await historiqueEntite('operation', op.id)).toHaveLength(1);
   });
+
+  it('filtre par poste dans la requête (sans accents ni casse), combinable au texte et paginé', async () => {
+    await journaliser({ action: 'verrouillage', entite: 'systeme', resume: 'Verrouillage manuel' });
+    await mettreAJourParametres({ nomPoste: 'Comptoir épicerie' });
+    await journaliser({ action: 'verrouillage', entite: 'systeme', resume: 'Verrouillage manuel' });
+    await journaliser({ action: 'export', entite: 'systeme', resume: 'Export CSV' });
+
+    // 4 entrées : 1 sur « Caisse 1 », 3 sur « Comptoir épicerie » (le renommage est tracé sous le nouveau nom).
+    expect((await listerAudit({ poste: 'COMPTOIR EPICERIE' })).total).toBe(3);
+    expect((await listerAudit({ poste: 'caisse' })).total).toBe(1);
+    expect((await listerAudit({ poste: 'comptoir', texte: 'verrouillage' })).total).toBe(1);
+    // Le poste ne cherche que dans le poste, pas dans le résumé.
+    expect((await listerAudit({ poste: 'manuel' })).total).toBe(0);
+    const page = await listerAudit({ poste: 'comptoir' }, { offset: 1, limite: 1 });
+    expect(page.total).toBe(3);
+    expect(page.elements.map((e) => e.action)).toEqual(['verrouillage']);
+  });
 });
 
 describe('profils d’import', () => {

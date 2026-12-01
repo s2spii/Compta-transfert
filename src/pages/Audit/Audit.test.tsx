@@ -10,7 +10,7 @@ import { FournisseurToasts } from '@/ui/Toasts';
 import { calculerDiff, lignesModifiees } from './diff';
 import { DetailEntreeAudit } from './DiffAudit';
 import PageAudit from './index';
-import { filtresDepuisUrl, filtresVersUrl, lienEntite } from './outils';
+import { filtresDepuisUrl, filtresVersRequete, filtresVersUrl, lienEntite } from './outils';
 
 const espaces = (s: string | null | undefined) => (s ?? '').replace(/[\u00a0\u202f]/g, ' ');
 
@@ -49,6 +49,9 @@ describe('outils d’URL', () => {
     const f = filtresDepuisUrl(new URLSearchParams('debut=2026-12-01&action=export&entite=nimporte&q=abc&poste=Caisse'));
     expect(f).toEqual({ debut: '2026-12-01', fin: '', action: 'export', entite: '', poste: 'Caisse', q: 'abc' });
     expect(filtresVersUrl(f).toString()).toBe('debut=2026-12-01&action=export&poste=Caisse&q=abc');
+    // Le poste est un filtre de la requête, distinct de la recherche de texte.
+    expect(filtresVersRequete(f)).toMatchObject({ texte: 'abc', poste: 'Caisse', actions: ['export'] });
+    expect(filtresVersRequete({ ...f, q: '' })).toMatchObject({ texte: undefined, poste: 'Caisse' });
   });
 
   it('donne le lien de l’entité', () => {

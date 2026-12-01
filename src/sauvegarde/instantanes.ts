@@ -1,6 +1,7 @@
 /**
- * Sauvegardes automatiques locales (D-11) : un instantané par jour (au démarrage si le dernier
- * a plus de 24 h), plus un instantané « avant restauration » ; les 7 plus récents sont conservés.
+ * Sauvegardes automatiques locales (D-11) : un instantané par jour (après une période
+ * d'inactivité, si le dernier a plus de 24 h), plus un instantané « avant restauration » ; les 7
+ * plus récents sont conservés.
  *
  * Un instantané est le document de sauvegarde JSON SANS les pièces jointes (elles restent dans
  * la base ; seule l'exportation ZIP ou JSON les sauvegarde hors de l'appareil). Ces copies sont
@@ -10,7 +11,7 @@
  */
 import { jourLocal } from '@/domaine/dates';
 import type { Instantane } from '@/domaine/types';
-import { db, TABLES } from '@/donnees/db';
+import { db } from '@/donnees/db';
 import { construireDocument, lireDonneesBase } from './export';
 import { VERSION_FORMAT_SAUVEGARDE } from './format';
 
@@ -55,29 +56,39 @@ export interface OptionsInstantane {
 }
 
 /**
- * Crée un instantané des données actuelles (une seule transaction : lecture cohérente, écriture,
- * purge des plus anciens). Renvoie `null` si la base ne contient ni opération ni dépôt, ou si
- * un instantané suffisamment récent existe (`siPlusAncienQue`).
+ * Crée un instantané des données actuelles, puis purge les plus anciens. Renvoie `null` si la
+ * base ne contient ni opération ni dépôt, ou si un instantané suffisamment récent existe
+ * (`siPlusAncienQue`).
+ *
+ * La lecture se fait dans une transaction en LECTURE SEULE (vue cohérente de toutes les tables),
+ * la sérialisation hors transaction, et l'écriture dans une courte transaction sur la seule
+ * table `instantanes`. Une transaction en écriture sur toutes les tables bloquerait toute
+ * lecture et toute saisie de l'application pendant la lecture et la sérialisation complètes
+ * (plusieurs secondes avec deux ans d'historique).
  */
 export async function creerInstantane(motif: MotifInstantane, options: OptionsInstantane = {}): Promise<Instantane | null> {
   const maintenant = options.maintenant ?? new Date();
-  return db.transaction('rw', TABLES.map((t) => db.table(t)), async () => {
-    if (options.siPlusAncienQue !== undefined) {
-      const derniere = await dateDernierInstantane();
-      if (derniere !== undefined && maintenant.getTime() - Date.parse(derniere) < options.siPlusAncienQue) return null;
-    }
-    const donnees = await lireDonneesBase({ piecesJointes: false });
-    if (donnees.operations.length === 0 && donnees.depots.length === 0) return null;
-    const { document } = await construireDocument(donnees, 'exclues', maintenant);
-    const contenu = JSON.stringify(document);
-    const instantane: Instantane = {
-      id: `${motif}-${crypto.randomUUID()}`,
-      creeLe: maintenant.toISOString(),
-      jour: jourLocal(maintenant),
-      formatVersion: VERSION_FORMAT_SAUVEGARDE,
-      tailleOctets: new Blob([contenu]).size,
-      contenu,
-    };
+  const tropRecent = async () => {
+    if (options.siPlusAncienQue === undefined) return false;
+    const derniere = await dateDernierInstantane();
+    return derniere !== undefined && maintenant.getTime() - Date.parse(derniere) < options.siPlusAncienQue;
+  };
+  if (await tropRecent()) return null;
+  const donnees = await lireDonneesBase({ piecesJointes: false });
+  if (donnees.operations.length === 0 && donnees.depots.length === 0) return null;
+  const { document } = await construireDocument(donnees, 'exclues', maintenant);
+  const contenu = JSON.stringify(document);
+  const instantane: Instantane = {
+    id: `${motif}-${crypto.randomUUID()}`,
+    creeLe: maintenant.toISOString(),
+    jour: jourLocal(maintenant),
+    formatVersion: VERSION_FORMAT_SAUVEGARDE,
+    tailleOctets: new Blob([contenu]).size,
+    contenu,
+  };
+  return db.transaction('rw', db.instantanes, async () => {
+    // Un autre onglet a pu créer l'instantané du jour pendant la lecture.
+    if (await tropRecent()) return null;
     await db.instantanes.add(instantane);
     await purgerAnciens();
     return instantane;

@@ -6,6 +6,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode 
 import { Link } from 'react-router';
 import { Bouton } from './Bouton';
 import { IconeChevronDroite, IconeChevronGauche, IconeFiltre } from './icones';
+import { typo } from './typographie';
 
 // ─── Pagination ─────────────────────────────────────────────────────────────
 
@@ -154,7 +155,7 @@ export function EnTetePage({ titre, description, actions, retour, titreDocument 
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="trait-marge flex flex-col gap-1 pl-4">
           <h1 className="text-2xl font-bold leading-tight sm:text-3xl">{titre}</h1>
-          {description ? <div className="text-encre-douce">{description}</div> : null}
+          {description ? <div className="text-encre-douce">{typo(description)}</div> : null}
         </div>
         {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
       </div>

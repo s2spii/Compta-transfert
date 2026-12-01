@@ -6,6 +6,9 @@
  * identifiant, `null` signifie « introuvable ».
  *
  * Les objets de filtres peuvent être recréés à chaque rendu : ils sont comparés par valeur.
+ *
+ * Les hooks de calcul (balances, journal, récapitulatif, comparaisons, alertes) lisent l'historique
+ * complet via `cacheCalcul.ts` : une seule lecture partagée, réutilisée tant que rien ne change.
  */
 import { useLiveQuery } from 'dexie-react-hooks';
 import { detecterAlertes, type Alerte } from '@/domaine/alertes';
@@ -36,18 +39,12 @@ import type {
   ProfilImport,
 } from '@/domaine/types';
 import { listerAudit, type FiltresAudit } from './audit';
+import { depotsPourCalcul, journeesPourCalcul, lotsPourCalcul, operationsPourCalcul } from './cacheCalcul';
 import { db } from './db';
-import { listerDepots, listerTousDepots, type FiltresDepots } from './depots';
+import { listerDepots, type FiltresDepots } from './depots';
 import { listerLots } from './importLots';
 import { listerJournees, obtenirJournee } from './journees';
-import {
-  listerOperations,
-  listerOperationsDuJour,
-  listerOperationsValidees,
-  listerToutesOperations,
-  type FiltresOperations,
-  type PaginationOperations,
-} from './operations';
+import { listerOperations, listerOperationsDuJour, type FiltresOperations, type PaginationOperations } from './operations';
 import type { PageResultat, Pagination } from './pagination';
 import { lireParametres } from './parametres';
 import { listerProfils } from './profilsImport';
@@ -107,7 +104,7 @@ export function useJournees(periode?: Partial<Periode>): Journee[] | undefined {
 /** Balances courantes par opérateur et globale (D-05). */
 export function useBalancesCourantes(): BalancesCentimes | undefined {
   return useLiveQuery(async () => {
-    const [operations, depots, parametres] = await Promise.all([listerOperationsValidees(), listerTousDepots(), lireParametres()]);
+    const [operations, depots, parametres] = await Promise.all([operationsPourCalcul(), depotsPourCalcul(), lireParametres()]);
     return calculerBalances(operations, depots, parametres);
   }, []);
 }
@@ -125,7 +122,7 @@ export interface FiltresJournal {
 export function useJournalBalance(filtres: FiltresJournal = {}): Mouvement[] | undefined {
   const k = cle(filtres);
   return useLiveQuery(async () => {
-    const [operations, depots, parametres] = await Promise.all([listerOperationsValidees(), listerTousDepots(), lireParametres()]);
+    const [operations, depots, parametres] = await Promise.all([operationsPourCalcul(), depotsPourCalcul(), lireParametres()]);
     const operateurs = filtres.operateurs?.length ? new Set(filtres.operateurs) : null;
     return journalBalance(operations, depots, parametres).filter(
       (m) =>
@@ -140,8 +137,8 @@ export function useJournalBalance(filtres: FiltresJournal = {}): Mouvement[] | u
 export function useRecapJournee(jour: Jour): RecapJournee | undefined {
   return useLiveQuery(async () => {
     const [operations, depots, journee, parametres] = await Promise.all([
-      listerToutesOperations(),
-      listerTousDepots(),
+      operationsPourCalcul(),
+      depotsPourCalcul(),
       db.journees.get(jour),
       lireParametres(),
     ]);
@@ -153,9 +150,9 @@ export function useRecapJournee(jour: Jour): RecapJournee | undefined {
 export function useComparaisonsJournee(jour: Jour): ComparaisonsJournee | undefined {
   return useLiveQuery(async () => {
     const [operations, depots, journees, parametres] = await Promise.all([
-      listerOperationsValidees(),
-      listerTousDepots(),
-      db.journees.toArray(),
+      operationsPourCalcul(),
+      depotsPourCalcul(),
+      journeesPourCalcul(),
       lireParametres(),
     ]);
     return comparerJournees(jour, operations, depots, journees, parametres);
@@ -165,7 +162,7 @@ export function useComparaisonsJournee(jour: Jour): ComparaisonsJournee | undefi
 /** Dépôts effectués vs mouvements nets attendus sur une période. */
 export function useComparaisonDepots(periode: Periode): ComparaisonDepotsAttendus | undefined {
   return useLiveQuery(async () => {
-    const [operations, depots, parametres] = await Promise.all([listerOperationsValidees(), listerTousDepots(), lireParametres()]);
+    const [operations, depots, parametres] = await Promise.all([operationsPourCalcul(), depotsPourCalcul(), lireParametres()]);
     return comparerDepotsAttendus(periode, operations, depots, parametres);
   }, [periode.debut, periode.fin]);
 }
@@ -174,10 +171,10 @@ export function useComparaisonDepots(periode: Periode): ComparaisonDepotsAttendu
 export function useAlertes(): Alerte[] | undefined {
   return useLiveQuery(async () => {
     const [operations, depots, journees, lotsImport, parametres] = await Promise.all([
-      listerToutesOperations(),
-      listerTousDepots(),
-      db.journees.toArray(),
-      db.importLots.toArray(),
+      operationsPourCalcul(),
+      depotsPourCalcul(),
+      journeesPourCalcul(),
+      lotsPourCalcul(),
       lireParametres(),
     ]);
     return detecterAlertes({ maintenant: new Date(), parametres, operations, depots, journees, lotsImport });

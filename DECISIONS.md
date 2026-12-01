@@ -266,3 +266,14 @@ Une revue indépendante a montré que l'import pouvait compter deux fois une op�
 7. **Lignes de total** : reconnues seulement si la date est vide (aucun chiffre) et qu'une cellule annonce un total, ou si la **première** cellule commence par « Total »/« Sous‑total » hors colonne de texte libre. Une vraie ligne à la date mal formée reste une ligne (en erreur).
 8. **Corrections de l'assistant** : corrections et « Importer quand même » sont effacés dès que la lecture, le profil, les colonnes ou la conversion changent, avec le message « Les corrections ont été réinitialisées » (numéros de ligne et valeurs converties ne correspondent plus).
 9. **Dates ambiguës** : sans profil (réglage ponctuel), si toutes les dates se lisent jour/mois **et** mois/jour avec des résultats différents, l'assistant ne devine pas : il demande le format à l'étape « Colonnes » (aperçu des deux lectures) et bloque la vérification tant qu'il n'est pas choisi. Un profil choisi ou reconnu fixe le format.
+
+## D‑18 — Lot 3 : performance, notifications, E2E ✅ (2026‑12‑01)
+
+1. **Données de calcul partagées** (`src/donnees/cacheCalcul.ts`) : tout calcul sur l'historique complet (balances, journal, récapitulatif, comparaisons, alertes, totaux, recherche) lit opérations, dépôts, journées et lots via `…PourCalcul()` — une lecture par session, invalidée table par table par l'événement Dexie `storagemutated` (écritures locales et des autres onglets). Ne plus appeler `db.operations.toArray()` pour un calcul. Mesures et méthode : `docs/PERFORMANCE.md`.
+2. **Instantané quotidien** : lu dans une transaction en lecture seule et écrit dans une transaction limitée à `instantanes`, déclenché après 1 minute sans interaction (ou onglet en arrière-plan). Plus jamais de verrou en écriture sur toute la base pendant la lecture.
+3. **Notifications au-dessus des dialogues** : conteneur des toasts en `popover="manual"` (couche supérieure), replacé au sommet quand un toast arrive pendant un dialogue modal ; comme la page est alors inerte, le message est aussi annoncé dans une région `aria-live` interne au dialogue.
+4. **Dépôts** : en modification, `null` efface un champ facultatif (compte, banque, référence, commentaire).
+5. **Restauration** : fichier refusé au-delà de 200 Mo, avant toute lecture.
+6. **Typographie française** (`typographie()`) appliquée par les composants d'interface aux textes passés en chaîne.
+7. **E2E** : horloge de départ fixée (mardi 1er décembre 2026, 16 h 30, Paris) pour des tests indépendants de l'heure d'exécution ; service worker bloqué sauf specs dédiées ; mesures de performance à part (`npm run perf`).
+

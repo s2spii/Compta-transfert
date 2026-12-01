@@ -23,3 +23,18 @@ export function nettoyerTexte(texte: string | null | undefined): string | undefi
 export function pluriel(nombre: number, singulier: string, plurielForme = `${singulier}s`): string {
   return `${nombre} ${Math.abs(nombre) > 1 ? plurielForme : singulier}`;
 }
+
+/**
+ * Typographie française des textes affichés : espace insécable avant « : » et entre un nombre et
+ * « € », espace fine insécable avant « ; ? ! », espaces insécables à l'intérieur des guillemets
+ * « … ». Seules les espaces déjà présentes sont remplacées (« 14:05 » ou une URL sont intacts) :
+ * la ponctuation ne se retrouve jamais seule en début de ligne.
+ */
+export function typographie(texte: string): string {
+  return texte
+    .replace(/[ \t]+:/g, ' :')
+    .replace(/[ \t]+([;?!])/g, ' $1')
+    .replace(/«[ \t]+/g, '« ')
+    .replace(/[ \t]+»/g, ' »')
+    .replace(/(\d)[ \t]+€/g, '$1 €');
+}
