@@ -12,7 +12,7 @@ Il n'y a jamais deux saisies simultanées (une seule personne), mais un appareil
 
 **Objectifs**
 1. Site publié en HTTPS sur Netlify (sous-domaine `*.netlify.app`), installable comme aujourd'hui.
-2. Les données (opérations, dépôts, justificatifs, journées, imports, profils d'import, journal d'audit, réglages de calcul) sont **les mêmes sur tous les appareils connectés au compte**, quelques secondes après chaque saisie quand les appareils sont en ligne.
+2. Les données (opérations, dépôts, justificatifs, journées, imports, profils d'import, journal d'audit, réglages de calcul) sont **les mêmes sur tous les appareils connectés au compte** : l'appareil qui saisit envoie en quelques secondes, et l'autre appareil se met à jour dès qu'on l'ouvre ou qu'on revient dessus (§6.4).
 3. L'application reste **hors ligne d'abord** : chaque appareil garde sa copie locale complète et se synchronise dès que la connexion revient.
 4. **Chiffrement de bout en bout** : Netlify et Neon ne voient que des données chiffrées.
 5. Synchronisation **facultative** : sans compte, l'application fonctionne exactement comme aujourd'hui.
@@ -79,8 +79,13 @@ Le site statique et les fonctions sont servis par le **même site Netlify** (mê
   - **clé de connexion** : envoyée au serveur, qui n'en stocke qu'un hachage lent (scrypt via `node:crypto`) ;
   - **clé d'emballage** : ne quitte jamais l'appareil.
 - **Clé de données** (AES-GCM 256) **aléatoire**, générée à la création du compte, stockée sur le serveur **emballée** par la clé d'emballage. Changer de mot de passe = ré-emballer la clé de données, sans rechiffrer les enregistrements.
-- Sur un appareil connecté, la clé de données est conservée dans IndexedDB en **`CryptoKey` non extractible** : la synchronisation fonctionne sans ressaisir le mot de passe. « Déconnecter cet appareil » l'efface.
-- **Création du compte protégée** par un **code d'inscription** (variable d'environnement Netlify `SYNCHRO_CODE_INSCRIPTION`, aléatoire, généré au déploiement et communiqué au propriétaire). Une fois le compte créé, toute nouvelle création est refusée.
+- Sur un appareil connecté, la clé de données est conservée dans IndexedDB, ce qui permet de synchroniser sans ressaisir le mot de passe. « Déconnecter cet appareil » l'efface. *(Choix de l'assistant)* : la clé est **extractible**, pour qu'un appareil connecté puisse la ré-emballer lors d'une réinitialisation du mot de passe. Le risque supplémentaire est nul en pratique : un script capable de lire cette clé lirait de toute façon les données en clair dans IndexedDB.
+- **Création du compte protégée** par un **code d'inscription** (variable d'environnement Netlify `SYNCHRO_CODE_INSCRIPTION`, aléatoire, généré au déploiement et communiqué au propriétaire). Une fois le compte créé, toute nouvelle création est refusée et ce code ne sert plus à rien.
+- **Code de secours** *(choix de l'assistant)* : à la création du compte, l'application génère un code de secours aléatoire et l'affiche **une seule fois**, à noter sur papier. Le serveur n'en garde qu'un hachage lent. Il ne passe jamais par le chat ni par la configuration.
+- **Mot de passe oublié** *(choix de l'assistant)* :
+  - *Un appareil est encore connecté* : code de secours + nouveau mot de passe, sur cet appareil. Il ré-emballe la clé de données sous le nouveau mot de passe. Rien n'est rechiffré, aucune donnée n'est perdue, et les autres appareils se reconnectent avec le nouveau mot de passe.
+  - *Plus aucun appareil connecté* : le code de secours autorise une **remise à zéro du compte en ligne** (effacement côté serveur). On crée un nouveau compte, puis un appareil qui a encore ses données locales renvoie tout (choix « Fusionner »).
+  - Un cookie de session volé ne suffit jamais : réinitialisation et remise à zéro exigent le code de secours. Ces actions sont soumises à la même temporisation que la connexion.
 - **Sessions** : jeton aléatoire en cookie `HttpOnly; Secure; SameSite=Strict`, longue durée (90 jours glissants, appareil personnel), haché en base ; liste des appareils connectés avec révocation. Anti-CSRF : en-tête personnalisé obligatoire + contrôle de `Origin` sur toute requête qui modifie.
 - **Connexion** : temporisation progressive après échecs (même logique que le PIN), comptée côté serveur.
 - Le **PIN reste local** à chaque appareil (verrou d'usage) et n'est jamais synchronisé.
@@ -110,7 +115,15 @@ Le site statique et les fonctions sont servis par le **même site Netlify** (mê
 
 **Conflit** (rare, une seule personne) : l'appareil déchiffre la version serveur, compare `modifieLe` (puis `version`, puis identifiant d'appareil pour départager). Si la version serveur gagne, elle est appliquée localement ; sinon l'appareil renvoie la sienne avec la nouvelle `revBase`. Dans les deux cas, une entrée d'audit **`conflit_synchro`** conserve la version écartée (`avant`) et la version retenue (`apres`).
 
-**Déclencheurs** : démarrage, retour en ligne (`online`), quelques secondes après chaque écriture locale (anti-rebond), toutes les 60 s quand l'application est visible, bouton « Synchroniser maintenant ». Jamais de blocage de l'interface : la synchro tourne en tâche de fond, ses erreurs sont affichées sans interrompre la saisie.
+**Déclencheurs** *(choix de l'assistant, pour ménager le temps de calcul de Neon)* :
+- démarrage ;
+- retour au premier plan de l'application (`visibilitychange`, `focus`). C'est le cas courant : on prend le téléphone après avoir saisi sur le PC ;
+- retour en ligne (`online`) ;
+- quelques secondes après chaque écriture locale (anti-rebond) ;
+- toutes les 5 minutes tant que l'application est visible ;
+- bouton « Synchroniser maintenant ».
+
+Pas d'interrogation toutes les 60 s : un PC resté ouvert toute la journée garderait la base Neon éveillée en permanence. Jamais de blocage de l'interface : la synchro tourne en tâche de fond, ses erreurs sont affichées sans interrompre la saisie.
 
 ### 6.5 Justificatifs (pièces jointes)
 
@@ -132,7 +145,11 @@ Contenu binaire chiffré puis découpé en morceaux de ≤ 1 Mo (table `morceaux
 
 ### 6.8 Restauration d'une sauvegarde sur un appareil synchronisé
 
-Confirmation explicite : « Les autres appareils recevront les données restaurées. » Les données restaurées sont envoyées comme nouvelles versions qui l'emportent, et les enregistrements absents de la sauvegarde reçoivent une pierre tombale. Le journal d'audit reste en ajout seul (fusion existante).
+*(Choix de l'assistant)* : restaurer une sauvegarde sur un appareil synchronisé fait revenir **tout le compte** exactement à cette sauvegarde.
+- **Préalables :** il faut être en ligne et avoir fait un pull complet. Confirmation explicite : « Tous vos appareils reviendront à cet état. »
+- **Côté serveur :** il tient un **numéro de génération** du compte, et la restauration l'incrémente. Les enregistrements de la sauvegarde sont envoyés avec la nouvelle génération ; tout ce qui n'en fait pas partie reçoit une pierre tombale côté serveur (le serveur connaît toutes les clés, l'appareil n'en a pas besoin).
+- **Appareils sur une génération plus ancienne :** le serveur refuse leurs envois. Au prochain cycle, l'appareil propose « Remplacer » (instantané local d'abord) ou « Fusionner » ses modifications non envoyées. Une modification faite hors ligne ne peut donc pas écraser en silence les données restaurées.
+- Le journal d'audit reste en ajout seul (fusion existante), et la restauration y est tracée.
 
 ### 6.9 Interface
 
