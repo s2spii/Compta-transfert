@@ -1,5 +1,6 @@
 // Gestionnaires du compte unique, des sessions et des appareils.
 import {
+  normaliserCodeSecours,
   schemaChangementMotDePasse,
   schemaConnexion,
   schemaCreationCompte,
@@ -9,7 +10,6 @@ import {
   type EtatCompte,
   type ReponseConnexion,
 } from '../src/domaine/synchro';
-import { normaliserCodeSecours } from '../src/securite/clesSynchro';
 import type { Requeteur } from './base';
 import { egalTempsConstant, hacherSecret, verifierSecret } from './crypto';
 import { ErreurHttp, cookieSession, lireCorps, reponseJson } from './http';

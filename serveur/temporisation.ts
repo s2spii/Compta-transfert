@@ -12,6 +12,9 @@ interface LigneTentatives extends Record<string, unknown> {
 
 /** Lève 429 `temporise` si la clé est encore bloquée. */
 export async function verifierTemporisation(tx: Requeteur, cle: CleTemporisation, maintenant: Date): Promise<void> {
+  // Verrou tenu jusqu'à la fin de la transaction : les essais d'une même clé sont sérialisés,
+  // des requêtes parallèles ne peuvent donc pas toutes passer avant l'écriture du blocage.
+  await tx.requete('SELECT pg_advisory_xact_lock(hashtext($1))', [`tentatives:${cle}`]);
   const [ligne] = await tx.requete<LigneTentatives>('SELECT echecs, bloque_jusqu FROM tentatives WHERE cle = $1', [cle]);
   if (!ligne?.bloque_jusqu) return;
   const restantMs = new Date(ligne.bloque_jusqu).getTime() - maintenant.getTime();

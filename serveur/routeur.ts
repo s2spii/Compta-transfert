@@ -1,7 +1,8 @@
 // Routeur : table (méthode, motif de chemin) → gestionnaire. La tâche suivante y ajoute la synchro.
 import type { Base } from './base';
 import * as compte from './compte';
-import { ErreurHttp, reponseErreur, verifierAntiCsrf } from './http';
+import { ErreurHttp, cookieSession, reponseErreur, verifierAntiCsrf } from './http';
+import { sessionsRenouvelees } from './sessions';
 
 export { DUREE_SESSION_MS, exigerSession } from './sessions';
 export { effacerTentatives, noterEchec, verifierTemporisation } from './temporisation';
@@ -40,7 +41,13 @@ export async function traiterRequete(req: Request, env: Environnement): Promise<
     const chemin = new URL(req.url).pathname.replace(/\/+$/, '');
     for (const route of ROUTES) {
       const m = route.motif.exec(chemin);
-      if (m && route.methode === req.method) return await route.gestionnaire(req, env, m.slice(1));
+      if (m && route.methode === req.method) {
+        const rep = await route.gestionnaire(req, env, m.slice(1));
+        // Session glissante : si elle a été prolongée, le cookie est ré-émis (sauf si la route le pose déjà).
+        const jeton = sessionsRenouvelees.get(req);
+        if (jeton && !rep.headers.has('Set-Cookie')) rep.headers.set('Set-Cookie', cookieSession(jeton));
+        return rep;
+      }
     }
     throw new ErreurHttp(404, 'introuvable', 'Route introuvable.');
   } catch (e) {

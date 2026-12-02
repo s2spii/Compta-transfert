@@ -181,3 +181,15 @@ export const schemaErreurApi = z.object({
   reessayerDansMs: z.int().min(0).optional(),
 });
 export type ErreurApi = z.infer<typeof schemaErreurApi>;
+
+/** Alphabet base32 Crockford du code de secours. */
+export const ALPHABET_CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+/** Normalise une saisie : majuscules, sans espaces ni tirets, `O` → `0`, `I`/`L` → `1` (appareil et serveur). */
+export function normaliserCodeSecours(saisie: string): string {
+  return saisie
+    .toUpperCase()
+    .replace(/[\s-]/g, '')
+    .replace(/O/g, '0')
+    .replace(/[IL]/g, '1');
+}

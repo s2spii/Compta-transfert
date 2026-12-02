@@ -7,13 +7,15 @@
  */
 import { depuisBase64, octetsAleatoires, versBase64 } from './base64';
 import { ErreurDechiffrement } from './chiffrement';
+import { ALPHABET_CROCKFORD } from '../domaine/synchro';
+
+export { normaliserCodeSecours } from '../domaine/synchro';
 
 const INFO_CONNEXION = 'compta-transfert/connexion';
 const INFO_EMBALLAGE = 'compta-transfert/emballage';
 const AAD_CLE_DONNEES = new TextEncoder().encode('compta-transfert/cle-donnees');
 const TAILLE_IV = 12;
 const TAILLE_CLE_DONNEES = 32;
-const ALPHABET_CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
 export interface ClesCompte {
   /** Secret d'authentification (base64, 32 octets) envoyé au serveur à la place du mot de passe. */
@@ -86,13 +88,4 @@ export function genererCodeSecours(): string {
   const groupes: string[] = [];
   for (let i = 0; i < 25; i += 5) groupes.push(caracteres.slice(i, i + 5).join(''));
   return groupes.join('-');
-}
-
-/** Normalise une saisie : majuscules, sans espaces ni tirets, `O` → `0`, `I`/`L` → `1`. */
-export function normaliserCodeSecours(saisie: string): string {
-  return saisie
-    .toUpperCase()
-    .replace(/[\s-]/g, '')
-    .replace(/O/g, '0')
-    .replace(/[IL]/g, '1');
 }

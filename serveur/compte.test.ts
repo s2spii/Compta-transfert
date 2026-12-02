@@ -110,14 +110,42 @@ describe('compte et sessions', () => {
     expect(r.corps).toEqual([expect.objectContaining({ nom: 'Appareil A', courant: true })]);
   });
 
-  it('la session glisse : prolongée après plus d’un jour, expirée après 90 jours', async () => {
+  it('la session glisse : prolongée après plus d’un jour avec cookie ré-émis, expirée après 90 jours d’inactivité', async () => {
     const { cookie } = await creerCompte();
+    // Moins d'un jour : pas de renouvellement, pas de nouveau cookie.
+    horloge += 3600_000;
+    expect((await appeler(env, 'GET', '/api/appareils', undefined, cookie)).cookie).toBeNull();
     horloge += 2 * 24 * 3600 * 1000;
-    expect((await appeler(env, 'GET', '/api/appareils', undefined, cookie)).statut).toBe(200);
+    const r = await appeler(env, 'GET', '/api/appareils', undefined, cookie);
+    expect(r.statut).toBe(200);
+    expect(r.cookie).toBe(cookie);
+    // Sans cookie ré-émis ici : 89 jours plus tard la session prolongée vit encore.
     horloge += 89 * 24 * 3600 * 1000;
     expect((await appeler(env, 'GET', '/api/appareils', undefined, cookie)).statut).toBe(200);
     horloge += 91 * 24 * 3600 * 1000;
     expect((await appeler(env, 'GET', '/api/appareils', undefined, cookie)).statut).toBe(401);
+  });
+
+  it('essais parallèles : sérialisés par verrou, au plus 5 vérifiés avant le 429', async () => {
+    await creerCompte();
+    const instructions: string[] = [];
+    const espion: Base = {
+      ...base,
+      transaction: (fn) =>
+        base.transaction((tx) =>
+          fn({
+            requete: (texte, p) => {
+              instructions.push(texte);
+              return tx.requete(texte, p);
+            },
+          }),
+        ),
+    };
+    const envEspion: Environnement = { ...env, base: espion };
+    const rs = await Promise.all(Array.from({ length: 10 }, () => appeler(envEspion, 'POST', '/api/session', connexion('mauvaise'))));
+    expect(rs.filter((r) => r.statut === 401)).toHaveLength(5);
+    expect(rs.filter((r) => r.statut === 429)).toHaveLength(5);
+    expect(instructions.some((t) => t.includes('pg_advisory_xact_lock'))).toBe(true);
   });
 
   it('déconnexion : la session est supprimée et le cookie effacé', async () => {
