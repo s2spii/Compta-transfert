@@ -74,37 +74,77 @@ export async function push(req: Request, env: Environnement): Promise<Response> 
     const session = await exigerSession(tx, req, env.maintenant());
     await tx.requete('SELECT pg_advisory_xact_lock($1)', [VERROU_PUSH]);
     if ((await lireGeneration(tx)) !== corps.generation) throw perimee();
-    const resultats: ResultatPush[] = [];
+    const cles = new Set<string>();
     for (const c of corps.changements) {
-      const estAudit = c.table === 'audit';
-      const [existant] = await tx.requete<LigneEnregistrement>(
-        `SELECT tbl, id, rev, supprime, contenu FROM enregistrements WHERE tbl = $1 AND id = $2${estAudit ? '' : ' FOR UPDATE'}`,
-        [c.table, c.id],
-      );
-      if (estAudit && existant) {
-        // Ajout seul : un doublon est toujours accepté, avec la rev existante.
-        resultats.push({ statut: 'accepte', table: c.table, id: c.id, rev: Number(existant.rev) });
-        continue;
-      }
-      if (!estAudit && existant && Number(existant.rev) !== c.revBase) {
-        resultats.push({ statut: 'conflit', table: c.table, id: c.id, actuel: versEnregistrement(existant) });
-        continue;
-      }
-      const [ligne] = await tx.requete<{ rev: number | string | bigint }>(
-        `INSERT INTO enregistrements (tbl, id, rev, supprime, contenu, maj_le, session_id)
-         VALUES ($1, $2, nextval('revisions'), $3, $4, $5, $6)
-         ON CONFLICT (tbl, id) DO UPDATE SET rev = EXCLUDED.rev, supprime = EXCLUDED.supprime,
-           contenu = EXCLUDED.contenu, maj_le = EXCLUDED.maj_le, session_id = EXCLUDED.session_id
-         RETURNING rev`,
-        [c.table, c.id, c.supprime, c.contenu, env.maintenant().toISOString(), session.id],
-      );
-      if (!ligne) throw new Error('enregistrement non écrit');
-      if (c.table === 'piecesJointes' && c.supprime) {
-        await tx.requete('DELETE FROM morceaux_pieces WHERE piece_id = $1', [c.id]);
-      }
-      resultats.push({ statut: 'accepte', table: c.table, id: c.id, rev: Number(ligne.rev) });
+      const cle = `${c.table}\u0000${c.id}`;
+      if (cles.has(cle) || (c.table === 'audit' && c.supprime)) throw new ErreurHttp(400, 'requete_invalide', 'Lot invalide.');
+      cles.add(cle);
     }
-    return reponseJson({ resultats });
+    const maj = env.maintenant().toISOString();
+    // Une seule lecture (avec verrou de ligne) de l'état courant de tous les changements du lot.
+    const existants = new Map<string, LigneEnregistrement>();
+    if (corps.changements.length > 0) {
+      const lignes = await tx.requete<LigneEnregistrement>(
+        `SELECT tbl, id, rev, supprime, contenu FROM enregistrements
+         WHERE (tbl, id) IN (SELECT * FROM unnest($1::text[], $2::text[])) FOR UPDATE`,
+        [corps.changements.map((c) => c.table), corps.changements.map((c) => c.id)],
+      );
+      for (const l of lignes) existants.set(`${l.tbl}\u0000${l.id}`, l);
+    }
+    const resultats: (ResultatPush | null)[] = corps.changements.map(() => null);
+    const acceptes: number[] = []; // indices des changements non audit à écrire
+    const audits: number[] = []; // indices des audits absents du serveur
+    corps.changements.forEach((c, i) => {
+      const existant = existants.get(`${c.table}\u0000${c.id}`);
+      if (c.table === 'audit') {
+        // Ajout seul : un doublon reste « accepté » avec la rev existante, sans jamais être réécrit.
+        if (existant) resultats[i] = { statut: 'accepte', table: c.table, id: c.id, rev: Number(existant.rev) };
+        else audits.push(i);
+      } else if (existant && Number(existant.rev) !== c.revBase) {
+        resultats[i] = { statut: 'conflit', table: c.table, id: c.id, actuel: versEnregistrement(existant) };
+      } else acceptes.push(i);
+    });
+    const ecrire = async (indices: number[], sql: (t: string) => string): Promise<void> => {
+      if (indices.length === 0) return;
+      const lot = indices.map((i) => corps.changements[i]).filter((c): c is NonNullable<typeof c> => c !== undefined);
+      const rendus = await tx.requete<{ tbl: string; id: string; rev: number | string | bigint }>(sql('t'), [
+        lot.map((c) => c.table),
+        lot.map((c) => c.id),
+        lot.map((c) => c.supprime),
+        lot.map((c) => c.contenu),
+        session.id,
+        maj,
+      ]);
+      const revs = new Map(rendus.map((r) => [`${r.tbl}\u0000${r.id}`, Number(r.rev)]));
+      for (const i of indices) {
+        const c = corps.changements[i];
+        const rev = c ? revs.get(`${c.table}\u0000${c.id}`) : undefined;
+        if (!c || rev === undefined) throw new Error('enregistrement non écrit');
+        resultats[i] = { statut: 'accepte', table: c.table, id: c.id, rev };
+      }
+    };
+    const source = `FROM (SELECT * FROM unnest($1::text[], $2::text[], $3::boolean[], $4::text[]) WITH ORDINALITY AS u(tbl, id, supprime, contenu, ord) ORDER BY ord) t`;
+    await ecrire(acceptes, () =>
+      `INSERT INTO enregistrements (tbl, id, rev, supprime, contenu, maj_le, session_id)
+       SELECT t.tbl, t.id, nextval('revisions'), t.supprime, t.contenu, $6::timestamptz, $5::uuid ${source}
+       ON CONFLICT (tbl, id) DO UPDATE SET rev = EXCLUDED.rev, supprime = EXCLUDED.supprime,
+         contenu = EXCLUDED.contenu, maj_le = EXCLUDED.maj_le, session_id = EXCLUDED.session_id
+       RETURNING tbl, id, rev`,
+    );
+    await ecrire(audits, () =>
+      `INSERT INTO enregistrements (tbl, id, rev, supprime, contenu, maj_le, session_id)
+       SELECT t.tbl, t.id, nextval('revisions'), false, t.contenu, $6::timestamptz, $5::uuid ${source}
+       ON CONFLICT (tbl, id) DO NOTHING
+       RETURNING tbl, id, rev`,
+    );
+    const piecesSupprimees = acceptes.flatMap((i) => {
+      const c = corps.changements[i];
+      return c && c.table === 'piecesJointes' && c.supprime ? [c.id] : [];
+    });
+    if (piecesSupprimees.length > 0) {
+      await tx.requete('DELETE FROM morceaux_pieces WHERE piece_id = ANY($1::text[])', [piecesSupprimees]);
+    }
+    return reponseJson({ resultats: resultats.filter((r): r is ResultatPush => r !== null) });
   });
 }
 
@@ -116,7 +156,7 @@ export async function restaurer(req: Request, env: Environnement): Promise<Respo
     await exigerSession(tx, req, env.maintenant());
     await tx.requete('SELECT pg_advisory_xact_lock($1)', [VERROU_PUSH]);
     if ((await lireGeneration(tx)) !== corps.generation) throw perimee();
-    await tx.requete('DELETE FROM enregistrements');
+    await tx.requete("DELETE FROM enregistrements WHERE tbl <> 'audit'");
     await tx.requete('DELETE FROM morceaux_pieces');
     const [c] = await tx.requete<{ generation: number }>('UPDATE compte SET generation = generation + 1 WHERE id = 1 RETURNING generation');
     return reponseJson({ generation: Number(c?.generation) });

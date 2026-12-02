@@ -198,6 +198,8 @@ export async function remettreAZero(req: Request, env: Environnement): Promise<R
   return transactionAvecEchecs(env, async (tx) => {
     const compte = await codeSecoursValide(tx, corps.codeSecours, maintenant, 'secours');
     if (!compte) return codeSecoursInvalide();
+    // Même verrou que le push : aucune écriture en vol ne survit à la remise à zéro.
+    await tx.requete('SELECT pg_advisory_xact_lock(7243002)');
     for (const table of ['compte', 'sessions', 'enregistrements', 'morceaux_pieces', 'tentatives']) {
       await tx.requete(`DELETE FROM ${table}`);
     }

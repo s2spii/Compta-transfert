@@ -134,6 +134,29 @@ describe('synchro serveur', () => {
     expect((await brut('GET', '/api/pieces/p1/0')).status).toBe(404);
   });
 
+  it('audit : jamais réécrit, supprime refusé ; restauration conserve l’audit et vide les morceaux', async () => {
+    await pousser([chg('x', 0, { table: 'audit', contenu: 'premier' }), chg('o')]);
+    await pousser([chg('x', 0, { table: 'audit', contenu: 'second' })]);
+    const avant = ((await tirer()).corps as ReponsePull).enregistrements.find((e) => e.id === 'x');
+    expect(avant).toMatchObject({ contenu: 'premier', rev: 2 });
+    expect((await pousser([chg('y', 0, { table: 'audit', supprime: true })])).statut).toBe(400);
+    await brut('PUT', '/api/pieces/p/0?generation=1', new Uint8Array(5));
+    await appeler(env, 'POST', '/api/synchro/restauration', { generation: 1 }, cookie);
+    const apres = ((await tirer(0, 2)).corps as ReponsePull).enregistrements;
+    expect(apres.map((e) => e.id)).toEqual(['x']);
+    expect(await base.requete('SELECT 1 FROM morceaux_pieces')).toEqual([]);
+  });
+
+  it('lot de 500 changements : tous acceptés, revs strictement croissantes dans l’ordre ; doublon dans le lot → 400', async () => {
+    const lot = Array.from({ length: 500 }, (_, i) => chg(`m${i}`, 0, { table: i % 7 === 0 ? 'audit' : 'operations' }));
+    const r = (await pousser(lot)).corps as ReponsePush;
+    expect(r.resultats).toHaveLength(500);
+    expect(r.resultats.every((x) => x.statut === 'accepte')).toBe(true);
+    const ops = r.resultats.filter((x) => x.table === 'operations').map((x) => (x.statut === 'accepte' ? x.rev : 0));
+    expect(ops.every((v, i) => i === 0 || v > (ops[i - 1] ?? 0))).toBe(true);
+    expect((await pousser([chg('d'), chg('d')])).statut).toBe(400);
+  });
+
   it('espace : octets > 0 après un push', async () => {
     expect((await appeler(env, 'GET', '/api/synchro/espace', undefined, cookie)).corps).toMatchObject({ octets: 0 });
     await pousser([chg('a')]);
