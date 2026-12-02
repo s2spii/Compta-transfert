@@ -11,7 +11,8 @@ import { routes } from './routes';
 import { GardeVerrouillage } from './securite/GardeVerrouillage';
 import { FournisseurToasts } from './ui/Toasts';
 
-const routeur = createBrowserRouter(routes);
+// Chemin de base (D-20) : « / » en local, « /<nom-du-dépôt>/ » sur GitHub Pages.
+const routeur = createBrowserRouter(routes, { basename: import.meta.env.BASE_URL.replace(/\/+$/, '') || '/' });
 
 const racine = document.getElementById('racine');
 if (!racine) throw new Error('Élément #racine introuvable dans index.html');

@@ -1,0 +1,73 @@
+# Publication de l'application sur GitHub Pages (D-20).
+#
+# À chaque push sur la branche par défaut : vérifications (types, lint, tests unitaires), build
+# sous le chemin « /<nom-du-dépôt>/ », puis déploiement. Un échec de vérification bloque la
+# publication : la version en ligne reste la précédente.
+#
+# Prérequis (une seule fois) : Settings › Pages › Build and deployment › Source : « GitHub Actions ».
+name: Publication GitHub Pages
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Une seule publication à la fois ; une publication en cours n'est pas interrompue.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  construire:
+    name: Vérifier et construire
+    # Seule la branche par défaut est publiée (son nom n'est pas figé dans ce fichier).
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Installer les dépendances
+        run: npm ci
+
+      - name: Vérifier (types, lint, tests)
+        run: |
+          npm run typecheck
+          npm run lint
+          npm test
+
+      - name: Construire pour GitHub Pages
+        env:
+          BASE_PATH: /${{ github.event.repository.name }}/
+        run: npm run build
+
+      # GitHub Pages ne sait pas réécrire les adresses : une adresse profonde (/journee…) ouverte
+      # avant l'installation du service worker reçoit 404.html, qui est donc l'application.
+      - name: Repli des adresses profondes
+        run: cp dist/index.html dist/404.html
+
+      - uses: actions/configure-pages@v6
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist
+
+  publier:
+    name: Publier
+    needs: construire
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploiement.outputs.page_url }}
+    steps:
+      - id: deploiement
+        uses: actions/deploy-pages@v5
