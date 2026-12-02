@@ -1,6 +1,6 @@
 # Mise en ligne et synchronisation multi-appareils (Netlify + Neon) — conception
 
-Date : 2026-12-02 · Statut : en attente d'approbation
+Date : 2026-12-02 · Statut : soumis à l'approbation du propriétaire
 
 ## 1. Intention
 
@@ -40,7 +40,8 @@ Il n'y a jamais deux saisies simultanées (une seule personne), mais un appareil
 - Le service worker exclut déjà `/api/` du repli de navigation (`pwa.config.ts`). La CSP `connect-src 'self'` autorise une API **sur la même origine** : servir l'API sous `/api/*` du même site évite tout changement de CSP et de CORS.
 - Chiffrement existant réutilisable : AES-GCM 256 + PBKDF2-SHA-256 310 000 itérations (`src/securite/chiffrement.ts`).
 - Fonctions Netlify : corps de requête limité (~6 Mo) ; justificatifs jusqu'à 10 Mo.
-- Neon offre gratuite : stockage limité (de l'ordre de 0,5 Go) — à surveiller à cause des justificatifs.
+- **Offres gratuites** de Netlify et Neon visées. Le stockage gratuit de Neon est de l'ordre de 0,5 Go. Les justificatifs seront des **scans d'environ 50 Ko**, une vingtaine par mois (≈ 1 Mo/mois), plus les données métier (quelques Ko par enregistrement chiffré) : le quota n'est pas un risque à moyen terme. Aucun redimensionnement d'image n'est prévu.
+- **Hypothèse** *(choix de l'assistant, à corriger si besoin)* : l'application n'est pas encore utilisée avec de vraies données sur deux appareils séparés. Un seul appareil (ou aucun) a des données au moment d'activer la synchro, donc **pas d'étape de rapprochement** des doublons ni des clôtures divergentes au premier jour. Le choix « Fusionner / Remplacer » (§6.7) reste là par sécurité.
 
 ## 4. Approches envisagées
 
@@ -127,7 +128,7 @@ Pas d'interrogation toutes les 60 s : un PC resté ouvert toute la journée gard
 
 ### 6.5 Justificatifs (pièces jointes)
 
-Contenu binaire chiffré puis découpé en morceaux de ≤ 1 Mo (table `morceaux_pieces`), l'enregistrement `piecesJointes` portant les métadonnées et le nombre de morceaux. Un appareil télécharge les morceaux à la réception des métadonnées. Stockage dans Neon (une seule base, une seule source de vérité). L'écran Synchronisation affiche l'espace utilisé ; alerte au-delà de 80 % du quota de l'offre gratuite.
+Contenu binaire chiffré puis découpé en morceaux de ≤ 1 Mo (table `morceaux_pieces`), l'enregistrement `piecesJointes` portant les métadonnées et le nombre de morceaux. Un appareil télécharge les morceaux à la réception des métadonnées. Stockage dans Neon (une seule base, une seule source de vérité). Volume attendu : une vingtaine de scans de ~50 Ko par mois. L'écran Synchronisation affiche l'espace utilisé ; alerte au-delà de 80 % du quota de l'offre gratuite.
 
 ### 6.6 Journées (clé `jour`) et paramètres (singleton)
 
@@ -194,4 +195,4 @@ Découpage des modules (respecter la règle de couches : moteur de synchro dans 
 
 ## 9. Évolutions possibles (hors périmètre)
 
-Domaine personnalisé ; redimensionnement des photos avant envoi pour économiser le quota ; synchronisation en arrière-plan (Background Sync) ; export des données depuis le serveur.
+Domaine personnalisé ; **archivage local des justificatifs en fin de mois** (souhaité par le propriétaire, « plus tard ») ; redimensionnement des photos avant envoi ; synchronisation en arrière-plan (Background Sync) ; export des données depuis le serveur.
