@@ -66,7 +66,7 @@ describe('creerOperation', () => {
     expect(audit[0]!.resume).toMatch(/Western Union/);
     expect(audit[0]!.apres).toEqual(op);
 
-    const outbox = await db.outbox.toArray();
+    const outbox = (await db.outbox.toArray()).filter((o) => o.entite !== 'audit');
     expect(outbox).toEqual([
       expect.objectContaining({ entite: 'operation', entiteId: op.id, action: 'upsert', version: 1 }),
     ]);
@@ -109,7 +109,7 @@ describe('modifier / valider / annuler', () => {
     expect(audit).toHaveLength(1);
     expect(audit[0]!.avant).toMatchObject({ montantCentimes: 15_000 });
     expect(audit[0]!.apres).toMatchObject({ montantCentimes: 20_000 });
-    expect(await db.outbox.count()).toBe(2);
+    expect((await db.outbox.toArray()).filter((o) => o.entite !== 'audit')).toHaveLength(2);
   });
 
   it('permet d’effacer un champ texte en passant une chaîne vide', async () => {

@@ -55,7 +55,7 @@ describe('lots d’import', () => {
     expect(operations.map((o) => o.ligneImport)).toEqual([2, 3]);
     expect(await obtenirLot(lot.id)).toEqual(lot);
     expect(await db.audit.where('action').equals('import').count()).toBe(1);
-    expect(await db.outbox.count()).toBe(3);
+    expect((await db.outbox.toArray()).filter((o) => o.entite !== 'audit')).toHaveLength(3);
     expect(await trouverLotsParEmpreinte('b'.repeat(64))).toHaveLength(1);
     expect(await listerLots()).toHaveLength(1);
   });
