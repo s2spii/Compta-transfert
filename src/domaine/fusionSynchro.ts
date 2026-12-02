@@ -86,9 +86,13 @@ export function extraireParametresSynchronises(p: Parametres): ParametresSynchro
 
 /** Applique les réglages distants en gardant `nomPoste`, `verrouillage` et `derniereSauvegardeLe`. */
 export function appliquerParametresSynchronises(local: Parametres, distant: ParametresSynchronises): Parametres {
+  // Copie champ par champ : un payload distant déchiffré peut porter des clés étrangères.
+  const retenus: Partial<Parametres> = {};
+  for (const cle of CHAMPS_PARAMETRES_SYNCHRONISES) Object.assign(retenus, { [cle]: distant[cle] });
   return {
     ...local,
-    ...distant,
+    ...retenus,
+    modifieLe: distant.modifieLe,
     version: local.version + 1,
   };
 }

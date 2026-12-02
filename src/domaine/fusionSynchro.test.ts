@@ -5,6 +5,7 @@ import {
   extraireParametresSynchronises,
   fusionnerJournees,
   horodatageEnregistrement,
+  type ParametresSynchronises,
 } from './fusionSynchro';
 import type { Journee, Parametres } from './types';
 
@@ -117,6 +118,28 @@ describe('paramètres synchronisés', () => {
     expect(r.fenetreDoublonMinutes).toBe(30);
     expect(r.modifieLe).toBe('T');
     expect(r.version).toBe(local.version + 1);
+  });
+
+  it('ignore les clés étrangères d’un payload distant hostile', () => {
+    const local = parametres({
+      verrouillage: { actif: true, hachage: 'h', sel: 's', iterations: 1 } as unknown as Parametres['verrouillage'],
+      derniereSauvegardeLe: '2026-11-01T00:00:00.000Z',
+    });
+    const hostile = {
+      ...extraireParametresSynchronises(parametres({ toleranceEcartCentimes: 77 })),
+      nomPoste: 'Pirate',
+      verrouillage: { actif: false },
+      derniereSauvegardeLe: null,
+      version: 999,
+      cle: 'autre',
+    } as unknown as ParametresSynchronises;
+    const r = appliquerParametresSynchronises(local, hostile);
+    expect(r.nomPoste).toBe(local.nomPoste);
+    expect(r.verrouillage).toEqual(local.verrouillage);
+    expect(r.derniereSauvegardeLe).toBe(local.derniereSauvegardeLe);
+    expect(r.cle).toBe('parametres');
+    expect(r.version).toBe(local.version + 1);
+    expect(r.toleranceEcartCentimes).toBe(77);
   });
 
   it('extraireParametresSynchronises exclut les champs locaux', () => {
