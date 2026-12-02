@@ -1,6 +1,6 @@
 # Mise en ligne et synchronisation multi-appareils (Netlify + Neon) — conception
 
-Date : 2026-12-02 · Statut : soumis à l'approbation du propriétaire
+Date : 2026-12-02 · Statut : approuvé par le propriétaire (2026-12-02)
 
 ## 1. Intention
 
