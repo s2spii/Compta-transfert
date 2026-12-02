@@ -2,6 +2,8 @@
 
 Application web progressive (PWA) **hors ligne d'abord** pour suivre, au quotidien, les transferts d'argent **Western Union**, **RIA** et **MoneyGram** réalisés dans une épicerie : balance due à chaque opérateur, récapitulatif et clôture de la journée, dépôts en banque, rapprochement, alertes, import des relevés CSV, export CSV/PDF.
 
+**Application en ligne : https://s2spii.github.io/Compta-transfert/** (installable sur PC et mobile ; voir [`docs/DEPLOIEMENT.md`](docs/DEPLOIEMENT.md)).
+
 C'est un outil de **contrôle et de rapprochement** : il ne remplace pas les systèmes des opérateurs. Toutes les données restent **sur l'appareil** (IndexedDB) ; aucune donnée n'est envoyée à un service externe.
 
 - Décisions de conception : [`DECISIONS.md`](DECISIONS.md)
