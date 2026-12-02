@@ -9,6 +9,8 @@
   },
   "scripts": {
     "dev": "vite",
+    "dev:api": "tsx scripts/serveur-local.ts --port 8788 --api-seule",
+    "serveur-local": "tsx scripts/serveur-local.ts",
     "build": "vite build",
     "preview": "vite preview --port 4173 --strictPort",
     "test": "vitest run",
@@ -18,7 +20,7 @@
     "lint": "eslint .",
     "e2e": "playwright test",
     "perf": "playwright test -c playwright.perf.config.ts",
-    "verifier:serveur": "esbuild serveur/routeur.ts --bundle --platform=node --format=esm --log-level=warning --outfile=node_modules/.cache/serveur-verif/routeur.mjs",
+    "verifier:serveur": "esbuild netlify/functions/api.mts --bundle --platform=node --format=esm --log-level=warning --external:@netlify/functions --outfile=node_modules/.cache/serveur-verif/api.mjs",
     "verifier": "npm run typecheck && npm run lint && npm run test && npm run verifier:serveur && npm run build"
   },
   "dependencies": {
@@ -65,6 +67,7 @@
     "globals": "^17.14.0",
     "jsdom": "^31.0.1",
     "tailwindcss": "^4.3.5",
+    "esbuild": "0.28.2",
     "tsx": "^4.23.15",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.74.0",

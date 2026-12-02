@@ -8,11 +8,11 @@ import { defineConfig } from 'eslint/config';
 
 export default defineConfig(
   {
-    ignores: ['dist', 'dev-dist', 'coverage', 'playwright-report', 'test-results', 'node_modules'],
+    ignores: ['dist', 'dev-dist', 'coverage', 'playwright-report', 'test-results', 'node_modules', '.netlify'],
   },
   js.configs.recommended,
   {
-    files: ['**/*.{ts,tsx}'],
+    files: ['**/*.{ts,tsx,mts}'],
     extends: [...tseslint.configs.recommendedTypeChecked],
     languageOptions: {
       parserOptions: {
@@ -140,11 +140,15 @@ export default defineConfig(
     },
   },
   {
-    files: ['serveur/**/*.test.ts'],
+    files: ['serveur/**/*.test.ts', 'scripts/**/*.test.ts'],
     rules: {
       '@typescript-eslint/no-non-null-assertion': 'off',
       '@typescript-eslint/unbound-method': 'off',
     },
+  },
+  {
+    files: ['scripts/serveur-local.ts'],
+    rules: { 'no-console': 'off' },
   },
   {
     files: ['*.config.{ts,js}', 'e2e/**/*.ts', 'eslint.config.js'],

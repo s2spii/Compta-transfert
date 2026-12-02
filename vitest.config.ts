@@ -14,7 +14,7 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts'],
-    include: ['src/**/*.test.{ts,tsx}', 'serveur/**/*.test.ts'],
+    include: ['src/**/*.test.{ts,tsx}', 'serveur/**/*.test.ts', 'scripts/**/*.test.ts'],
     restoreMocks: true,
     // Fuseau fixe : les tests de dates sont reproductibles quel que soit l'appareil.
     env: { TZ: 'Europe/Paris' },

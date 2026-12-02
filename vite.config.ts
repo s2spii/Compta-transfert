@@ -29,6 +29,8 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    // `npm run dev:api` : API locale sur une base en mémoire.
+    proxy: { '/api': 'http://localhost:8788' },
   },
   preview: {
     port: 4173,
