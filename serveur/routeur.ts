@@ -3,6 +3,7 @@ import type { Base } from './base';
 import * as compte from './compte';
 import { ErreurHttp, cookieSession, reponseErreur, verifierAntiCsrf } from './http';
 import { sessionsRenouvelees } from './sessions';
+import * as synchro from './synchro';
 
 export { DUREE_SESSION_MS, exigerSession } from './sessions';
 export { effacerTentatives, noterEchec, verifierTemporisation } from './temporisation';
@@ -32,6 +33,12 @@ const ROUTES: Route[] = [
   { methode: 'POST', motif: /^\/api\/compte\/mot-de-passe$/, gestionnaire: compte.changerMotDePasse },
   { methode: 'POST', motif: /^\/api\/compte\/secours$/, gestionnaire: compte.reinitialiserParSecours },
   { methode: 'POST', motif: /^\/api\/compte\/remise-a-zero$/, gestionnaire: compte.remettreAZero },
+  { methode: 'GET', motif: /^\/api\/synchro$/, gestionnaire: synchro.pull },
+  { methode: 'POST', motif: /^\/api\/synchro$/, gestionnaire: synchro.push },
+  { methode: 'POST', motif: /^\/api\/synchro\/restauration$/, gestionnaire: synchro.restaurer },
+  { methode: 'GET', motif: /^\/api\/synchro\/espace$/, gestionnaire: synchro.espace },
+  { methode: 'PUT', motif: /^\/api\/pieces\/([^/]+)\/([^/]+)$/, gestionnaire: synchro.deposerMorceau },
+  { methode: 'GET', motif: /^\/api\/pieces\/([^/]+)\/([^/]+)$/, gestionnaire: synchro.lireMorceau },
 ];
 
 /** Point d'entrée unique : anti-CSRF, routage, et toute erreur inattendue devient un 500 sans détail. */
