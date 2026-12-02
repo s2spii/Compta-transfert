@@ -16,7 +16,7 @@ export default defineConfig(
     extends: [...tseslint.configs.recommendedTypeChecked],
     languageOptions: {
       parserOptions: {
-        project: ['./tsconfig.app.json', './tsconfig.node.json'],
+        project: ['./tsconfig.app.json', './tsconfig.node.json', './tsconfig.serveur.json'],
         tsconfigRootDir: import.meta.dirname,
       },
     },
@@ -118,6 +118,32 @@ export default defineConfig(
       '@typescript-eslint/no-non-null-assertion': 'off',
       '@typescript-eslint/unbound-method': 'off',
       'no-restricted-imports': 'off',
+    },
+  },
+  {
+    // Serveur (Netlify Functions) : Node, pas de dépendance au client.
+    files: ['serveur/**/*.ts', 'netlify/**/*.mts', 'scripts/**/*.ts'],
+    languageOptions: {
+      globals: globals.node,
+    },
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            { group: ['@/*'], message: 'Le serveur importe par chemins relatifs (le bundler Netlify ignore l’alias @/).' },
+            { group: ['react', 'react-*', 'react/*'], message: 'Le serveur ne dépend pas de React.' },
+            { group: ['dexie', 'dexie-*'], message: 'Le serveur ne dépend pas de Dexie.' },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ['serveur/**/*.test.ts'],
+    rules: {
+      '@typescript-eslint/no-non-null-assertion': 'off',
+      '@typescript-eslint/unbound-method': 'off',
     },
   },
   {
