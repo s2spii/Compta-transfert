@@ -27,6 +27,8 @@ export const LIBELLES_ACTION_AUDIT: Record<ActionAudit, string> = {
   restauration_sauvegarde: 'Restauration de sauvegarde',
   verrouillage: 'Verrouillage',
   refigeage: 'Montants figés recalculés',
+  conflit_synchro: 'Conflit de synchronisation',
+  synchronisation: 'Synchronisation',
 };
 
 export const LIBELLES_ENTITE_AUDIT: Record<EntiteAudit, string> = {
@@ -37,6 +39,7 @@ export const LIBELLES_ENTITE_AUDIT: Record<EntiteAudit, string> = {
   profil_import: 'Profil d’import',
   parametres: 'Paramètres',
   systeme: 'Système',
+  synchronisation: 'Synchronisation',
 };
 
 /** Lien vers l'écran de l'entité d'une entrée, si elle en a un. */
