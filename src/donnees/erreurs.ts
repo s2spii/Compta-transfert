@@ -8,6 +8,7 @@
  */
 import type { Jour } from '@/domaine/dates';
 import { formaterJour } from '@/domaine/dates';
+import type { CodeErreurApi } from '@/domaine/synchro';
 
 export type CodeErreur =
   | 'journee_cloturee'
@@ -15,7 +16,9 @@ export type CodeErreur =
   | 'introuvable'
   | 'conflit_version'
   | 'etat_invalide'
-  | 'donnees_existantes';
+  | 'donnees_existantes'
+  | 'reseau'
+  | CodeErreurApi;
 
 /** Classe mère : toute erreur métier attendue (à afficher telle quelle à l'utilisateur). */
 export class ErreurMetier extends Error {
