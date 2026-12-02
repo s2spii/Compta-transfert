@@ -37,13 +37,37 @@ export function reponseErreur(e: unknown): Response {
   return reponseJson({ code: 'interne', message: 'Erreur interne du serveur.' }, 500);
 }
 
-/** Lit un corps JSON borné (413 si trop gros, 400 si invalide). */
-export async function lireCorps<S extends z.ZodType>(req: Request, schema: S, tailleMax: number = TAILLE_MAX_LOT): Promise<z.output<S>> {
+/** Lit les octets du corps en comptant au fil de l'eau : 413 dès que `tailleMax` est dépassé. */
+export async function lireOctets(req: Request, tailleMax: number = TAILLE_MAX_LOT): Promise<Uint8Array<ArrayBuffer>> {
   const trop = () => new ErreurHttp(413, 'trop_volumineux', 'Requête trop volumineuse.');
   const annonce = Number(req.headers.get('Content-Length'));
   if (Number.isFinite(annonce) && annonce > tailleMax) throw trop();
-  const octets = new Uint8Array(await req.arrayBuffer());
-  if (octets.length > tailleMax) throw trop();
+  if (!req.body) return new Uint8Array(0);
+  const lecteur = req.body.getReader();
+  const morceaux: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await lecteur.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > tailleMax) {
+      await lecteur.cancel().catch(() => undefined);
+      throw trop();
+    }
+    morceaux.push(value);
+  }
+  const octets = new Uint8Array(total);
+  let decalage = 0;
+  for (const m of morceaux) {
+    octets.set(m, decalage);
+    decalage += m.byteLength;
+  }
+  return octets;
+}
+
+/** Lit un corps JSON borné (413 si trop gros, 400 si invalide). */
+export async function lireCorps<S extends z.ZodType>(req: Request, schema: S, tailleMax: number = TAILLE_MAX_LOT): Promise<z.output<S>> {
+  const octets = await lireOctets(req, tailleMax);
   let json: unknown;
   try {
     json = JSON.parse(new TextDecoder().decode(octets));

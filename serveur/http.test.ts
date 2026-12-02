@@ -27,6 +27,20 @@ describe('http serveur', () => {
     await expect(lireCorps(req, z.object({}))).rejects.toMatchObject({ statut: 413 });
   });
 
+  it('lireCorps coupe un flux sans Content-Length dès que la limite est dépassée', async () => {
+    let lus = 0;
+    const flux = new ReadableStream<Uint8Array>({
+      pull(c) {
+        lus++;
+        c.enqueue(new Uint8Array(10));
+        if (lus > 1000) c.close();
+      },
+    });
+    const req = new Request('https://a.test/api/x', { method: 'POST', body: flux, duplex: 'half' } as RequestInit);
+    await expect(lireCorps(req, z.object({}), 50)).rejects.toMatchObject({ statut: 413, code: 'trop_volumineux' });
+    expect(lus).toBeLessThan(100);
+  });
+
   it('cookieSession porte HttpOnly, Secure, SameSite=Strict, Path=/api', () => {
     expect(cookieSession('j')).toMatch(/ct_session=j; Path=\/api; HttpOnly; Secure; SameSite=Strict; Max-Age=7776000/);
     expect(cookieSession(null)).toMatch(/ct_session=; Path=\/api; HttpOnly; Secure; SameSite=Strict; Max-Age=0/);
