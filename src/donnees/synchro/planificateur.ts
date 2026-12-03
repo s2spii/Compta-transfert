@@ -21,6 +21,8 @@ export interface ExecutionSynchro {
 let execution: ExecutionSynchro = { enCours: false, erreur: null, recus: 0, envoyes: 0 };
 const abonnes = new Set<(e: ExecutionSynchro) => void>();
 let drapeauEnCours = false;
+/** Un déclencheur automatique est arrivé pendant un cycle : un cycle de rattrapage suivra. */
+let rattrapage: (() => Promise<unknown>) | null = null;
 
 function publier(modifs: Partial<ExecutionSynchro>): void {
   execution = { ...execution, ...modifs };
@@ -53,7 +55,11 @@ async function dansVerrou<T>(travail: () => Promise<T>): Promise<T | null> {
  * enregistrée dans l'état observable.
  */
 async function lancerCycle(automatique: boolean, fonction: () => Promise<unknown>): Promise<unknown> {
-  if (drapeauEnCours || horsLigne()) return null;
+  if (drapeauEnCours) {
+    if (automatique) rattrapage = fonction;
+    return null;
+  }
+  if (horsLigne()) return null;
   drapeauEnCours = true;
   try {
     const etat = await lireEtatSynchro();
@@ -79,6 +85,11 @@ async function lancerCycle(automatique: boolean, fonction: () => Promise<unknown
     return null;
   } finally {
     drapeauEnCours = false;
+    const suite = rattrapage;
+    rattrapage = null;
+    // Un seul cycle de rattrapage, quel que soit le nombre de déclencheurs ignorés ; les gardes
+    // (actif, raccordement, hors ligne, session) sont réévaluées par `lancerCycle`.
+    if (suite) void lancerCycle(true, suite);
   }
 }
 
@@ -151,6 +162,7 @@ export function demarrerSynchroAutomatique(options: { synchroniser?: () => Promi
 
   return () => {
     arrete = true;
+    rattrapage = null;
     clearInterval(intervalle);
     clearTimeout(antiRebond);
     document.removeEventListener('visibilitychange', auVisible);

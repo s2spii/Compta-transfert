@@ -89,4 +89,17 @@ describe('client API de synchro', () => {
     const client = creerClientApi({ delaiMs: 20, fetch: () => new Promise<Response>(() => undefined) });
     await expect(client.etatCompte()).rejects.toBeInstanceOf(ErreurReseau);
   });
+
+  it("un corps de réponse qui ne se termine jamais échoue aussi en ErreurReseau", async () => {
+    const enTetesSeuls = () =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => new Promise<unknown>(() => undefined),
+        arrayBuffer: () => new Promise<ArrayBuffer>(() => undefined),
+      } as unknown as Response);
+    const client = creerClientApi({ delaiMs: 20, fetch: enTetesSeuls });
+    await expect(client.etatCompte()).rejects.toBeInstanceOf(ErreurReseau);
+    await expect(client.lireMorceau('p', 0)).rejects.toBeInstanceOf(ErreurReseau);
+  });
 });

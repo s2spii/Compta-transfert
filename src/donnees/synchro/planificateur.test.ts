@@ -110,9 +110,12 @@ describe('planificateur', () => {
     arreter2();
   });
 
-  it('dans un même onglet, deux déclencheurs simultanés → un seul cycle', async () => {
+  it('dans un même onglet, deux déclencheurs simultanés → un seul cycle, puis un seul rattrapage', async () => {
     let fin!: () => void;
-    const cycle = vi.fn(() => new Promise<void>((r) => (fin = r)));
+    const cycle = vi
+      .fn<() => Promise<void>>()
+      .mockImplementationOnce(() => new Promise<void>((r) => (fin = r)))
+      .mockResolvedValue(undefined);
     arreter = demarrerSynchroAutomatique({ synchroniser: cycle });
     window.dispatchEvent(new Event('focus'));
     window.dispatchEvent(new Event('online'));
@@ -120,6 +123,26 @@ describe('planificateur', () => {
     expect(cycle).toHaveBeenCalledTimes(1);
     fin();
     await ecouler();
+    expect(cycle).toHaveBeenCalledTimes(2);
+  });
+
+  it("une écriture pendant un cycle en cours → un seul cycle de rattrapage à la fin, sans attendre 5 min", async () => {
+    let fin!: () => void;
+    const cycle = vi.fn(() => new Promise<void>((r) => (fin = r)));
+    arreter = demarrerSynchroAutomatique({ synchroniser: cycle });
+    await ecouler();
+    expect(cycle).toHaveBeenCalledTimes(1);
+    await ecrireOutbox();
+    await avancer(DELAI_ANTI_REBOND_MS + 100); // anti-rebond écoulé pendant le cycle : ignoré
+    window.dispatchEvent(new Event('focus')); // un second déclencheur ignoré : toujours un seul rattrapage
+    await ecouler();
+    expect(cycle).toHaveBeenCalledTimes(1);
+    fin();
+    await ecouler();
+    expect(cycle).toHaveBeenCalledTimes(2);
+    fin();
+    await avancer(1_000);
+    expect(cycle).toHaveBeenCalledTimes(2);
   });
 
   it('retour au premier plan déclenche un cycle ; hors ligne, aucun', async () => {

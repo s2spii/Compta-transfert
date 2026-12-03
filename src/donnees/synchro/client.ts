@@ -92,6 +92,7 @@ export const DELAI_REQUETE_MS = 30_000;
 
 export function creerClientApi(options: { base?: string; fetch?: typeof fetch; delaiMs?: number } = {}): ClientApi {
   const base = (options.base ?? '').replace(/\/+$/, '');
+  const echeances = new WeakMap<Response, { delai: Promise<never>; fin: () => void }>();
   const appelerFetch: typeof fetch = (entree, init) => (options.fetch ?? globalThis.fetch)(entree, init);
 
   async function envoyer(methode: string, chemin: string, corps?: BodyInit, typeContenu?: string): Promise<Response> {
@@ -109,32 +110,48 @@ export function creerClientApi(options: { base?: string; fetch?: typeof fetch; d
         rejeter(new ErreurReseau());
       }, options.delaiMs ?? DELAI_REQUETE_MS);
     });
+    delai.catch(() => undefined); // jamais de rejet non géré si personne n'attend plus
+    const fin = () => clearTimeout(minuterie);
     let rep: Response;
     try {
       rep = await Promise.race([appelerFetch(`${base}${chemin}`, init), delai]);
     } catch {
+      fin();
       throw new ErreurReseau();
-    } finally {
-      clearTimeout(minuterie);
     }
+    // L'échéance court jusqu'à la fin de la lecture du corps (`lireCorps`).
+    echeances.set(rep, { delai, fin });
     if (rep.ok) return rep;
     let erreur: ErreurApi;
     try {
-      const analyse = schemaErreurApi.safeParse(await rep.json());
+      const analyse = schemaErreurApi.safeParse(await lireCorps(rep, () => rep.json()));
       erreur = analyse.success
         ? new ErreurApi(rep.status, analyse.data.code, analyse.data.message, analyse.data.reessayerDansMs)
         : new ErreurApi(rep.status, 'interne', 'Erreur du serveur.');
-    } catch {
+    } catch (e) {
+      if (e instanceof ErreurReseau) throw e;
       erreur = new ErreurApi(rep.status, 'interne', 'Erreur du serveur.');
     }
     throw erreur;
   }
 
+  /** Lit le corps sous l'échéance de la requête ; l'échéance est levée à la fin de la lecture. */
+  async function lireCorps<T>(rep: Response, lire: () => Promise<T>): Promise<T> {
+    const e = echeances.get(rep);
+    if (!e) return lire();
+    try {
+      return await Promise.race([lire(), e.delai]);
+    } finally {
+      e.fin();
+    }
+  }
+
   async function json<S extends z.ZodType>(schema: S, rep: Response): Promise<z.output<S>> {
     let brut: unknown;
     try {
-      brut = await rep.json();
-    } catch {
+      brut = await lireCorps(rep, () => rep.json());
+    } catch (e) {
+      if (e instanceof ErreurReseau) throw e;
       throw reponseInvalide();
     }
     const res = schema.safeParse(brut);
@@ -196,7 +213,7 @@ export function creerClientApi(options: { base?: string; fetch?: typeof fetch; d
     },
     async lireMorceau(pieceId, indice) {
       const rep = await envoyer('GET', `/api/pieces/${enc(pieceId)}/${indice}`);
-      return new Uint8Array(await rep.arrayBuffer());
+      return new Uint8Array(await lireCorps(rep, () => rep.arrayBuffer()));
     },
   };
 }
