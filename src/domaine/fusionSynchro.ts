@@ -28,6 +28,17 @@ function derniereDate(j: Journee): string {
 }
 
 /**
+ * Version dont `fusionnerJournees(a, b)` reprend statut, montants figés et balances : celle dont
+ * le dernier événement est le plus récent, à défaut celle que désigne `choisirGagnant(a, b)`.
+ */
+export function versionRetenueJournee(a: Journee, b: Journee): 'a' | 'b' {
+  const da = derniereDate(a);
+  const db = derniereDate(b);
+  if (da !== db) return da > db ? 'a' : 'b';
+  return choisirGagnant(a, b) === 'local' ? 'a' : 'b';
+}
+
+/**
  * Recolle deux versions d'une même journée : historique en union (dédoublonné par action, date,
  * auteur) et trié ; le reste suit la version dont le dernier événement est le plus récent, à
  * défaut celle dont `modifieLe` est le plus récent.
@@ -39,12 +50,7 @@ export function fusionnerJournees(a: Journee, b: Journee): Journee {
     if (!parCle.has(cle)) parCle.set(cle, e);
   }
   const historique = [...parCle.values()].sort((x, y) => (x.le < y.le ? -1 : x.le > y.le ? 1 : 0));
-
-  const da = derniereDate(a);
-  const db = derniereDate(b);
-  let base: Journee;
-  if (da !== db) base = da > db ? a : b;
-  else base = choisirGagnant(a, b) === 'local' ? a : b;
+  const base = versionRetenueJournee(a, b) === 'a' ? a : b;
 
   return {
     ...base,

@@ -54,6 +54,11 @@ export async function lireCleDonnees(): Promise<CryptoKey | null> {
   return cacheCle;
 }
 
+/** Oublie la clé importée gardée en mémoire (changement d'appareil simulé dans les tests). */
+export function viderCacheCle(): void {
+  cacheCle = null;
+}
+
 export async function oublierSynchroLocale(): Promise<void> {
   await db.transaction('rw', db.synchro, db.revisionsSynchro, async () => {
     await db.synchro.clear();
