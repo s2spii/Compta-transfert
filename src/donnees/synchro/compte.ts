@@ -165,6 +165,17 @@ export async function connecterAppareil(p: { motDePasse: string; nomAppareil: st
   const { cles, creeLe } = await clesDuServeur(p.motDePasse, p);
   const rep = await clientApi().connexion({ cleConnexion: cles.cleConnexion, nomAppareil: nomAppareilValide(p.nomAppareil) });
   const brute = await deballerCleDonnees(rep.cleDonneesEmballee, cles.cleEmballage);
+  // Même compte, même clé : simple reconnexion (session expirée ou révoquée). Curseur, révisions,
+  // génération et raccordement restent ; si une restauration a eu lieu ailleurs, le moteur
+  // détectera `generation_perimee` avec la génération locale.
+  const etatLocal = await lireEtatSynchro();
+  const cleLocale = await lireCleDonneesBrute();
+  if (etatLocal.actif && cleLocale !== null && creeLe !== null && etatLocal.compteCreeLe === creeLe) {
+    await modifierEtatSynchro({ appareilId: rep.appareilId, derniereErreur: null });
+    await tracer('Appareil reconnecté au compte de synchronisation.');
+    await synchroniserInitiale();
+    return { raccordementRequis: false };
+  }
   const raccordementRequis = await aDesDonneesMetier();
   await enregistrerCleDonnees(brute);
   await reinitialiserSuivi({ generation: rep.generation, appareilId: rep.appareilId, raccordement: raccordementRequis ? 'premier' : 'fait', compteCreeLe: creeLe });

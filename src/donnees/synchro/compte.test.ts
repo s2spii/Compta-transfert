@@ -21,7 +21,7 @@ import {
   reinitialiserMotDePasse,
   remettreCompteAZero,
 } from './compte';
-import { lireCleDonneesBrute, lireEtatSynchro, oublierSynchroLocale } from './etat';
+import { lireCleDonneesBrute, lireEtatSynchro, modifierEtatSynchro, oublierSynchroLocale } from './etat';
 import { synchroniser } from './moteur';
 
 const OPT = { iterations: 1000, iterationsMin: 1000 };
@@ -201,6 +201,43 @@ describe('parcours du compte', () => {
     await sur('B');
     await synchroniser();
     expect(await montants()).toEqual([1000]);
+  });
+
+  it('reconnexion du même compte : curseur, révisions et raccordement conservés, aucune question', async () => {
+    await sur('A');
+    await creerOperation(saisie({ montantCentimes: 1000 }));
+    await creerSurA();
+    await creerOperation(saisie({ montantCentimes: 2000 }));
+    await synchroniser();
+    const avant = await lireEtatSynchro();
+    const revisions = await db.revisionsSynchro.count();
+    expect(avant.curseur).toBeGreaterThan(0);
+    expect(revisions).toBeGreaterThan(0);
+    await modifierEtatSynchro({ derniereErreur: 'non_connecte', appareilId: 'ancien' });
+    await creerOperation(saisie({ montantCentimes: 3000 }));
+    const enAttente = await db.outbox.count();
+
+    expect(await connecterAppareil({ motDePasse: MDP, nomAppareil: 'A', ...OPT })).toEqual({ raccordementRequis: false });
+    const apres = await lireEtatSynchro();
+    expect(apres).toMatchObject({ actif: true, raccordement: 'fait', generation: avant.generation, derniereErreur: null });
+    expect(apres.appareilId).not.toBe('ancien');
+    expect(apres.curseur).toBeGreaterThanOrEqual(avant.curseur);
+    expect(await db.revisionsSynchro.count()).toBeGreaterThanOrEqual(revisions);
+    expect(await montants()).toEqual([1000, 2000, 3000]);
+    // La modification locale a été envoyée par la synchro initiale, rien n'a été supprimé.
+    expect(await db.outbox.count()).toBeLessThanOrEqual(enAttente);
+  });
+
+  it('compte recréé après une remise à zéro : le parcours de raccordement habituel s’applique', async () => {
+    await sur('A');
+    await creerOperation(saisie({ montantCentimes: 1000 }));
+    const code = await creerSurA();
+    await sur('B');
+    await remettreCompteAZero(code);
+    await creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: 'autre mot de passe 3', nomAppareil: 'B', ...OPT });
+    await sur('A');
+    expect(await connecterAppareil({ motDePasse: 'autre mot de passe 3', nomAppareil: 'A', ...OPT })).toEqual({ raccordementRequis: true });
+    expect(await lireEtatSynchro()).toMatchObject({ raccordement: 'premier', curseur: 0 });
   });
 
   it('déconnecter oublie l’état et la clé sans toucher aux données ni à l’outbox', async () => {

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -93,6 +93,45 @@ describe('Paramètres › Synchronisation', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(screen.queryByText('ABCD-EFGH-JKMN-PQRS-TVWX')).not.toBeInTheDocument();
     expect(compte.creerCompteSynchro).toHaveBeenCalledWith(expect.objectContaining({ codeInscription: 'code-test', motDePasse: MOT_DE_PASSE }));
+  });
+
+  async function remplirCreation(u: ReturnType<typeof userEvent.setup>) {
+    await u.click(await screen.findByRole('button', { name: 'Créer le compte de synchronisation' }));
+    const dialogue = await screen.findByRole('dialog', { name: 'Créer le compte de synchronisation' });
+    await u.type(within(dialogue).getByLabelText('Code d’inscription'), 'code-test');
+    await u.type(within(dialogue).getByLabelText('Mot de passe'), MOT_DE_PASSE);
+    await u.type(within(dialogue).getByLabelText('Confirmer le mot de passe'), MOT_DE_PASSE);
+    return dialogue;
+  }
+  const annuler = (dialogue: HTMLElement) => fireEvent(dialogue, new Event('cancel', { cancelable: true }));
+
+  it('création : Échap ne ferme pas le dialogue tant que le code de secours est affiché', async () => {
+    const u = userEvent.setup();
+    compte.creerCompteSynchro.mockResolvedValue({ codeSecours: 'ABCD-EFGH-JKMN-PQRS-TVWX' });
+    monter();
+    const dialogue = await remplirCreation(u);
+    await u.click(within(dialogue).getByRole('button', { name: 'Créer le compte' }));
+    expect(await within(dialogue).findByText('ABCD-EFGH-JKMN-PQRS-TVWX')).toBeInTheDocument();
+    annuler(dialogue);
+    await u.keyboard('{Escape}');
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(within(dialogue).getByText('ABCD-EFGH-JKMN-PQRS-TVWX')).toBeInTheDocument();
+  });
+
+  it('création : Échap pendant la requête ne ferme pas le dialogue et le code s’affiche ensuite', async () => {
+    const u = userEvent.setup();
+    let terminer: (v: { codeSecours: string }) => void = () => undefined;
+    compte.creerCompteSynchro.mockImplementation(() => new Promise((r) => (terminer = r)));
+    monter();
+    const dialogue = await remplirCreation(u);
+    await u.click(within(dialogue).getByRole('button', { name: 'Créer le compte' }));
+    await waitFor(() => expect(compte.creerCompteSynchro).toHaveBeenCalled());
+    annuler(dialogue);
+    await u.keyboard('{Escape}');
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    terminer({ codeSecours: 'ZZZZ-EFGH-JKMN-PQRS-TVWX' });
+    expect(await within(dialogue).findByText('ZZZZ-EFGH-JKMN-PQRS-TVWX')).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
 
   it('création : refuse un mot de passe trop court ou différent sans appeler le compte', async () => {

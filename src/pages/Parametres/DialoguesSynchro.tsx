@@ -6,7 +6,7 @@
  * pendant l'ouverture du dialogue (démonté à la fermeture) ; jamais journalisés ni stockés.
  */
 import { useLiveQuery } from 'dexie-react-hooks';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type MutableRefObject } from 'react';
 import { LONGUEUR_MIN_MOT_DE_PASSE_SYNCHRO } from '@/domaine/synchro';
 import { ErreurMetier } from '@/donnees/erreurs';
 import { lireParametres } from '@/donnees/parametres';
@@ -152,7 +152,7 @@ function EtapeCodeSecours({ code, onFermer }: { code: string; onFermer: () => vo
   );
 }
 
-function FormulaireCreation({ onFermer, onCree }: { onFermer: () => void; onCree: (code: string) => void }) {
+function FormulaireCreation({ onFermer, onCree, requeteEnCours }: { onFermer: () => void; onCree: (code: string) => void; requeteEnCours: MutableRefObject<boolean> }) {
   const [codeInscription, setCodeInscription] = useState('');
   const [motDePasse, setMotDePasse] = useState('');
   const [confirmation, setConfirmation] = useState('');
@@ -166,6 +166,9 @@ function FormulaireCreation({ onFermer, onCree }: { onFermer: () => void; onCree
       const probleme = verifierNouveauMotDePasse(motDePasse, confirmation);
       if (probleme) return setErreur(probleme);
       setErreur(null);
+      // Verrou posé avant tout await : tant que la requête court, le dialogue ne peut pas se fermer
+      // (le code de secours, affiché une seule fois, serait perdu).
+      requeteEnCours.current = true;
       try {
         const nomAppareil = (await lireParametres()).nomPoste;
         const { codeSecours } = await creerCompteSynchro({ codeInscription: codeInscription.trim(), motDePasse, nomAppareil });
@@ -174,6 +177,7 @@ function FormulaireCreation({ onFermer, onCree }: { onFermer: () => void; onCree
         setCodeInscription('');
         onCree(codeSecours);
       } catch (cause) {
+        requeteEnCours.current = false;
         setErreur(messageErreurSynchro(cause));
       }
     });
@@ -204,24 +208,26 @@ function FormulaireCreation({ onFermer, onCree }: { onFermer: () => void; onCree
   );
 }
 
-function ContenuCreation({ onFermer, onEtapeCode }: { onFermer: () => void; onEtapeCode: (affiche: boolean) => void }) {
+function ContenuCreation({ onFermer, fermetureBloquee }: { onFermer: () => void; fermetureBloquee: MutableRefObject<boolean> }) {
   const [code, setCode] = useState<string | null>(null);
-  const affiche = code !== null;
-  useEffect(() => {
-    onEtapeCode(affiche);
-    return () => onEtapeCode(false);
-  }, [affiche, onEtapeCode]);
-  return code === null ? <FormulaireCreation onFermer={onFermer} onCree={setCode} /> : <EtapeCodeSecours code={code} onFermer={onFermer} />;
+  // Le verrou tombe avec le contenu (fermeture par « Fermer » ou démontage).
+  useEffect(
+    () => () => {
+      fermetureBloquee.current = false;
+    },
+    [fermetureBloquee],
+  );
+  return code === null ? <FormulaireCreation onFermer={onFermer} onCree={setCode} requeteEnCours={fermetureBloquee} /> : <EtapeCodeSecours code={code} onFermer={onFermer} />;
 }
 
 export function DialogueCreerCompte({ ouvert, onFermer }: ProprietesDialogueSimple) {
-  // Le code de secours s'affiche dans ce dialogue : il ne se ferme (Échap, fond, croix) qu'avec le bouton « Fermer ».
-  const [enEtapeCode, setEnEtapeCode] = useState(false);
+  // Pendant la requête de création et tant que le code de secours est affiché, seul le bouton « Fermer » du code ferme le dialogue.
+  const fermetureBloquee = useRef(false);
   return (
     <Dialogue
       ouvert={ouvert}
       onFermer={() => {
-        if (!enEtapeCode) onFermer();
+        if (!fermetureBloquee.current) onFermer();
       }}
       titre="Créer le compte de synchronisation"
       description="Vos données sont chiffrées sur cet appareil avant d’être envoyées : le serveur ne peut pas les lire."
@@ -230,7 +236,7 @@ export function DialogueCreerCompte({ ouvert, onFermer }: ProprietesDialogueSimp
       taille="large"
     >
       {ouvert ? (
-        <ContenuCreation onFermer={onFermer} onEtapeCode={setEnEtapeCode} />
+        <ContenuCreation onFermer={onFermer} fermetureBloquee={fermetureBloquee} />
       ) : null}
     </Dialogue>
   );
