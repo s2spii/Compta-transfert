@@ -26,7 +26,8 @@ import { ChoixRadio } from './commun';
 
 const COULEURS_ROBUSTESSE = ['bg-critique', 'bg-critique', 'bg-attention', 'bg-succes', 'bg-succes'] as const;
 
-function IndicateurRobustesse({ robustesse, vide }: { robustesse: Robustesse; vide: boolean }) {
+/** Barre et message de robustesse d'un mot de passe (réutilisé par la synchronisation). */
+export function IndicateurRobustesse({ robustesse, vide, minimum = LONGUEUR_MIN_MOT_DE_PASSE }: { robustesse: Robustesse; vide: boolean; minimum?: number }) {
   return (
     <div className="flex flex-col gap-1.5">
       <div className="grid grid-cols-4 gap-1" aria-hidden="true">
@@ -36,7 +37,7 @@ function IndicateurRobustesse({ robustesse, vide }: { robustesse: Robustesse; vi
       </div>
       <p className="text-sm" aria-live="polite">
         {vide ? (
-          <span className="text-encre-douce">Au moins {LONGUEUR_MIN_MOT_DE_PASSE} caractères. Une phrase de plusieurs mots est idéale.</span>
+          <span className="text-encre-douce">Au moins {minimum} caractères. Une phrase de plusieurs mots est idéale.</span>
         ) : (
           <>
             <span className="font-semibold">Robustesse : {robustesse.libelle}.</span>

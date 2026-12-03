@@ -13,6 +13,8 @@ export interface VueSynchro {
   derniereSynchroLe: string | null;
   erreur: string | null;
   ignores: number;
+  /** Éléments reçus pendant le cycle en cours (progression). */
+  recus: number;
 }
 
 function abonnerReseau(rappel: () => void): () => void {
@@ -50,5 +52,5 @@ export function useSynchro(): VueSynchro {
   else if (enAttente > 0) statut = 'en_attente';
   else statut = 'a_jour';
 
-  return { statut, enAttente, derniereSynchroLe, erreur, ignores };
+  return { statut, enAttente, derniereSynchroLe, erreur, ignores, recus: execution.recus };
 }
