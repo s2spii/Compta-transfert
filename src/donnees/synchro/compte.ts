@@ -237,7 +237,7 @@ export async function choisirRaccordement(choix: 'fusionner' | 'remplacer'): Pro
     await remplirOutboxAudit();
   }
 
-  await modifierEtatSynchro({ raccordement: 'fait' });
+  await modifierEtatSynchro({ raccordement: 'fait', restaurationAPropager: false });
   await tracer(`Raccordement de l'appareil : ${libelle}.`, { choix });
   await synchroniserSiReseau();
 }

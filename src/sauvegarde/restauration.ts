@@ -17,6 +17,7 @@ import { journaliser } from '@/donnees/audit';
 import { db, TABLES } from '@/donnees/db';
 import { ErreurEtatInvalide, ErreurValidation } from '@/donnees/erreurs';
 import { lireParametres } from '@/donnees/parametres';
+import { marquerRestaurationAPropager, propagerApresRestauration, verifierPrealableRestauration } from '@/donnees/synchro/restauration';
 import { resumeCompteurs } from './export';
 import {
   empreinteSha256,
@@ -79,12 +80,14 @@ function plusRecent(...dates: (string | null | undefined)[]): string | null {
 /** Remplace toutes les données métier par celles de la sauvegarde (journal d'audit fusionné). */
 export async function restaurerSauvegarde(s: SauvegardeValidee, options: OptionsRestauration = {}): Promise<ResultatRestauration> {
   const origine = options.origine ?? 'fichier';
+  // Synchro active : cycle complet AVANT toute modification locale (refus sans rien toucher sinon).
+  const synchroActive = await verifierPrealableRestauration();
   const securite = options.instantaneAvant === false ? null : await creerInstantane('avant-restauration');
   const conserverPieces = s.meta.piecesJointes === 'exclues';
   // L'audit n'est jamais vidé : il est fusionné (append-only).
   const aRemplacer = TABLES_SAUVEGARDEES.filter((t) => t !== 'parametres' && t !== 'audit' && !(conserverPieces && t === 'piecesJointes'));
 
-  return db.transaction('rw', TABLES.map((t) => db.table(t)), async () => {
+  const resultat = await db.transaction('rw', TABLES.map((t) => db.table(t)), async () => {
     const compteursAvant = await compterDonneesActuelles();
     const actuels = await lireParametres();
     await Promise.all([...aRemplacer, 'parametres' as const].map((t) => db.table(t).clear()));
@@ -118,6 +121,7 @@ export async function restaurerSauvegarde(s: SauvegardeValidee, options: Options
       version: Math.max(actuels.version, restaures.version) + 1,
     };
     await db.parametres.put(parametres);
+    if (synchroActive) await marquerRestaurationAPropager();
     const compteursApres = await compterDonneesActuelles();
     const empreinte = s.empreinteFichier ?? null;
     const piecesRetypees = s.piecesRetypees ?? [];
@@ -155,6 +159,9 @@ export async function restaurerSauvegarde(s: SauvegardeValidee, options: Options
       entreesAuditDivergentes: divergentes,
     };
   });
+  // Tous les appareils reviennent à cet état ; un échec réseau ici n'annule pas la restauration locale.
+  if (synchroActive) await propagerApresRestauration();
+  return resultat;
 }
 
 /** Lit et valide un instantané local (sans rien modifier). */

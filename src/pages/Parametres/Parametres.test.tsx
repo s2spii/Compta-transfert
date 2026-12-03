@@ -243,6 +243,29 @@ describe('Paramètres › Sauvegarde et démonstration', () => {
     expect(normaliser(within(dialogue).getByRole('note').textContent)).toMatch(/1 justificatif d’un format non pris en charge sera disponible en téléchargement seulement/);
   });
 
+  it('l’aperçu de restauration annonce le retour de tous les appareils quand la synchro est active', async () => {
+    const { DialogueRestauration } = await import('./DialogueRestauration');
+    const { FORMAT_SAUVEGARDE } = await import('@/sauvegarde/format');
+    const { modifierEtatSynchro } = await import('@/donnees/synchro/etat');
+    const zero = { operations: 0, depots: 0, piecesJointes: 0, journees: 0, importLots: 0, profilsImport: 0, audit: 0, outbox: 0, parametres: 0 };
+    const sauvegarde: SauvegardeValidee = {
+      meta: { format: FORMAT_SAUVEGARDE, versionFormat: 1, versionSchema: 1, versionApp: '0.1.0', creeLe: '2026-11-30T20:00:00.000Z', poste: 'Caisse', piecesJointes: 'fichiers' as const, compteurs: zero },
+      tables: { operations: [], depots: [], piecesJointes: [], journees: [], importLots: [], profilsImport: [], audit: [], outbox: [], parametres: [] },
+    };
+    const vue = () => (
+      <FournisseurToasts>
+        <DialogueRestauration etape={{ type: 'apercu', nom: 's.zip', sauvegarde, actuels: zero }} onEtape={() => undefined} onFermer={() => undefined} onAutreFichier={() => undefined} />
+      </FournisseurToasts>
+    );
+    const { unmount } = render(vue());
+    await screen.findByRole('dialog', { name: 'Restaurer une sauvegarde' });
+    expect(screen.queryByText(/Tous vos appareils reviendront à cet état\./)).toBeNull();
+    unmount();
+    await modifierEtatSynchro({ actif: true });
+    render(vue());
+    expect(await screen.findByText(/Tous vos appareils reviendront à cet état\./)).toBeInTheDocument();
+  });
+
   it('refuse un fichier de restauration invalide sans rien modifier', async () => {
     const u = userEvent.setup();
     await creerOperation({ dateHeure: '2026-11-30T10:00:00.000Z', operateur: 'WU', type: 'ENVOI', montantCentimes: 1000 });

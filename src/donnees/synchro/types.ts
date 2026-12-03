@@ -13,6 +13,8 @@ export interface EtatSynchroLocal {
   ignores: number;
   /** `creeLe` du compte serveur au moment de la connexion : détecte un compte recréé. */
   compteCreeLe?: string | null;
+  /** Restauration locale faite mais pas encore transmise au serveur : le prochain cycle la propage. */
+  restaurationAPropager?: boolean;
 }
 
 export interface CleDonneesLocale {

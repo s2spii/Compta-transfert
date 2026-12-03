@@ -35,6 +35,7 @@ import {
 } from './conflits';
 import { cleRevision, lireCleDonnees, lireEtatSynchro, modifierEtatSynchro } from './etat';
 import { envoyerContenuPiece } from './pieces';
+import { propagerRestaurationEnAttente } from './propagationRestauration';
 import { ErreurDonneeDistante, lireLocal } from './serialisation';
 
 export interface ResultatSynchro {
@@ -350,6 +351,11 @@ async function executerCycle(options: OptionsSynchro): Promise<ResultatSynchro> 
     bloques: new Set(),
   };
   try {
+    // Restauration locale non encore transmise (échec réseau précédent) : d'abord le serveur.
+    if (etat.restaurationAPropager) {
+      await propagerRestaurationEnAttente(c.client);
+      c.generation = (await lireEtatSynchro()).generation;
+    }
     await tirer(c);
     await pousser(c);
   } catch (erreur) {
