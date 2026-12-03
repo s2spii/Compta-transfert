@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { ErreurApi, ErreurReseau, clientApi, definirClientApi } from './client';
+import { ErreurApi, ErreurReseau, clientApi, creerClientApi, definirClientApi } from './client';
 import { creerServeurDeTest } from '@/test/serveurSynchro';
 
 const creation = (codeInscription: string) => ({
@@ -83,5 +83,10 @@ describe('client API de synchro', () => {
     const a = s.nouveauClient();
     definirClientApi(a);
     expect(clientApi()).toBe(a);
+  });
+
+  it('une requête qui ne revient jamais échoue en ErreurReseau après le délai', async () => {
+    const client = creerClientApi({ delaiMs: 20, fetch: () => new Promise<Response>(() => undefined) });
+    await expect(client.etatCompte()).rejects.toBeInstanceOf(ErreurReseau);
   });
 });

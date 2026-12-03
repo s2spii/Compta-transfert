@@ -1,0 +1,201 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { db, viderBase } from '../db';
+import { modifierEtatSynchro } from './etat';
+import {
+  DELAI_ANTI_REBOND_MS,
+  INTERVALLE_SYNCHRO_MS,
+  abonnerExecution,
+  demanderSynchro,
+  demarrerSynchroAutomatique,
+} from './planificateur';
+
+let arreter: (() => void) | null = null;
+
+function definirVisibilite(valeur: 'visible' | 'hidden'): void {
+  Object.defineProperty(document, 'visibilityState', { value: valeur, configurable: true });
+}
+function definirEnLigne(valeur: boolean): void {
+  Object.defineProperty(navigator, 'onLine', { value: valeur, configurable: true });
+}
+
+/** Laisse les promesses (Dexie, fake-indexeddb) se résoudre sans avancer l'horloge simulée. */
+async function ecouler(): Promise<void> {
+  for (let i = 0; i < 20; i += 1) {
+    await new Promise<void>((r) => setImmediate(r));
+    await vi.advanceTimersByTimeAsync(0);
+  }
+}
+async function avancer(ms: number): Promise<void> {
+  await vi.advanceTimersByTimeAsync(ms);
+  await ecouler();
+}
+async function ecrireOutbox(): Promise<void> {
+  await db.outbox.add({ entite: 'operation', entiteId: 'o1', action: 'upsert', horodatage: '2026-12-01T10:00:00.000Z', version: 1 });
+}
+
+beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  definirVisibilite('visible');
+  definirEnLigne(true);
+  await viderBase();
+  await modifierEtatSynchro({ actif: true, raccordement: 'fait', derniereErreur: null });
+});
+
+afterEach(() => {
+  arreter?.();
+  arreter = null;
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  Reflect.deleteProperty(navigator, 'locks');
+});
+
+describe('planificateur', () => {
+  it('anti-rebond : trois écritures rapprochées → un seul cycle après 3 s', async () => {
+    const cycle = vi.fn(() => Promise.resolve());
+    arreter = demarrerSynchroAutomatique({ synchroniser: cycle });
+    await ecouler();
+    cycle.mockClear();
+    await ecrireOutbox();
+    await avancer(1_000);
+    await ecrireOutbox();
+    await avancer(1_000);
+    await ecrireOutbox();
+    await avancer(DELAI_ANTI_REBOND_MS - 500);
+    expect(cycle).not.toHaveBeenCalled();
+    await avancer(600);
+    expect(cycle).toHaveBeenCalledTimes(1);
+  });
+
+  it("une suppression qui vide l'outbox ne relance pas de cycle", async () => {
+    await ecrireOutbox();
+    const cycle = vi.fn(() => Promise.resolve());
+    arreter = demarrerSynchroAutomatique({ synchroniser: cycle });
+    await ecouler();
+    cycle.mockClear();
+    await db.outbox.clear();
+    await avancer(DELAI_ANTI_REBOND_MS + 100);
+    expect(cycle).not.toHaveBeenCalled();
+  });
+
+  it('deux demandes simultanées (deux onglets simulés) → un seul cycle', async () => {
+    const detenus = new Set<string>();
+    Object.defineProperty(navigator, 'locks', {
+      configurable: true,
+      value: {
+        request: async (nom: string, _o: unknown, rappel: (v: unknown) => Promise<unknown>) => {
+          if (detenus.has(nom)) return rappel(null);
+          detenus.add(nom);
+          try {
+            return await rappel({ name: nom });
+          } finally {
+            detenus.delete(nom);
+          }
+        },
+      },
+    });
+    // Second « onglet » : copie indépendante du module (drapeau en mémoire distinct).
+    vi.resetModules();
+    const autre = await import('./planificateur');
+    let fin!: () => void;
+    const cycle = vi.fn(() => new Promise<void>((r) => (fin = r)));
+    arreter = demarrerSynchroAutomatique({ synchroniser: cycle });
+    await ecouler();
+    expect(cycle).toHaveBeenCalledTimes(1);
+    const cycle2 = vi.fn(() => Promise.resolve());
+    const arreter2 = autre.demarrerSynchroAutomatique({ synchroniser: cycle2 });
+    await ecouler();
+    expect(cycle2).not.toHaveBeenCalled();
+    fin();
+    await ecouler();
+    arreter2();
+  });
+
+  it('dans un même onglet, deux déclencheurs simultanés → un seul cycle', async () => {
+    let fin!: () => void;
+    const cycle = vi.fn(() => new Promise<void>((r) => (fin = r)));
+    arreter = demarrerSynchroAutomatique({ synchroniser: cycle });
+    window.dispatchEvent(new Event('focus'));
+    window.dispatchEvent(new Event('online'));
+    await ecouler();
+    expect(cycle).toHaveBeenCalledTimes(1);
+    fin();
+    await ecouler();
+  });
+
+  it('retour au premier plan déclenche un cycle ; hors ligne, aucun', async () => {
+    const cycle = vi.fn(() => Promise.resolve());
+    arreter = demarrerSynchroAutomatique({ synchroniser: cycle });
+    await ecouler();
+    cycle.mockClear();
+    document.dispatchEvent(new Event('visibilitychange'));
+    await ecouler();
+    expect(cycle).toHaveBeenCalledTimes(1);
+    definirEnLigne(false);
+    window.dispatchEvent(new Event('focus'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    await ecouler();
+    expect(cycle).toHaveBeenCalledTimes(1);
+    definirEnLigne(true);
+    window.dispatchEvent(new Event('online'));
+    await ecouler();
+    expect(cycle).toHaveBeenCalledTimes(2);
+  });
+
+  it('toutes les 5 min seulement si visible', async () => {
+    const cycle = vi.fn(() => Promise.resolve());
+    arreter = demarrerSynchroAutomatique({ synchroniser: cycle });
+    await ecouler();
+    cycle.mockClear();
+    await avancer(INTERVALLE_SYNCHRO_MS);
+    expect(cycle).toHaveBeenCalledTimes(1);
+    definirVisibilite('hidden');
+    await avancer(INTERVALLE_SYNCHRO_MS * 2);
+    expect(cycle).toHaveBeenCalledTimes(1);
+  });
+
+  it('aucun cycle si inactif, raccordement à choisir, ou session expirée (automatique)', async () => {
+    const cycle = vi.fn(() => Promise.resolve());
+    await modifierEtatSynchro({ actif: false });
+    arreter = demarrerSynchroAutomatique({ synchroniser: cycle });
+    await ecouler();
+    expect(cycle).not.toHaveBeenCalled();
+    await modifierEtatSynchro({ actif: true, raccordement: 'premier' });
+    window.dispatchEvent(new Event('focus'));
+    await ecouler();
+    expect(cycle).not.toHaveBeenCalled();
+    await modifierEtatSynchro({ raccordement: 'fait', derniereErreur: 'non_connecte' });
+    window.dispatchEvent(new Event('focus'));
+    await ecouler();
+    expect(cycle).not.toHaveBeenCalled();
+  });
+
+  it("l'arrêt retire écouteurs et minuteries", async () => {
+    const cycle = vi.fn(() => Promise.resolve());
+    const stop = demarrerSynchroAutomatique({ synchroniser: cycle });
+    await ecouler();
+    cycle.mockClear();
+    stop();
+    window.dispatchEvent(new Event('focus'));
+    await ecrireOutbox();
+    await avancer(INTERVALLE_SYNCHRO_MS);
+    expect(cycle).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("une erreur d'un cycle automatique est enregistrée, jamais propagée", async () => {
+    const evenements: Array<string | null> = [];
+    const desabonner = abonnerExecution((e) => evenements.push(e.erreur));
+    arreter = demarrerSynchroAutomatique({ synchroniser: async () => Promise.reject(new Error('boum')) });
+    await ecouler();
+    desabonner();
+    expect(evenements).toContain('boum');
+  });
+
+  it('demanderSynchro : null sans cycle possible, et ne lève pas sur erreur', async () => {
+    await modifierEtatSynchro({ actif: false });
+    expect(await demanderSynchro()).toBeNull();
+    await modifierEtatSynchro({ actif: true, derniereErreur: 'non_connecte' });
+    // Autorisé malgré non_connecte : le moteur réel échoue (pas de clé) mais rien n'est propagé.
+    await expect(demanderSynchro()).resolves.toBeNull();
+  });
+});

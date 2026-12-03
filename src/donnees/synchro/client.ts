@@ -87,7 +87,10 @@ const schemaEspace = z.object({ octets: z.int().min(0), quotaOctets: z.int().min
 
 const reponseInvalide = () => new ErreurApi(500, 'interne', 'Réponse inattendue du serveur.');
 
-export function creerClientApi(options: { base?: string; fetch?: typeof fetch } = {}): ClientApi {
+/** Délai maximal d'une requête : au-delà, `ErreurReseau` (le cycle de synchro ne reste pas bloqué). */
+export const DELAI_REQUETE_MS = 30_000;
+
+export function creerClientApi(options: { base?: string; fetch?: typeof fetch; delaiMs?: number } = {}): ClientApi {
   const base = (options.base ?? '').replace(/\/+$/, '');
   const appelerFetch: typeof fetch = (entree, init) => (options.fetch ?? globalThis.fetch)(entree, init);
 
@@ -97,11 +100,22 @@ export function creerClientApi(options: { base?: string; fetch?: typeof fetch } 
     if (typeContenu) entetes['Content-Type'] = typeContenu;
     const init: RequestInit = { method: methode, headers: entetes, credentials: 'same-origin' };
     if (corps !== undefined) init.body = corps;
+    const controleur = new AbortController();
+    init.signal = controleur.signal;
+    let minuterie: ReturnType<typeof setTimeout> | undefined;
+    const delai = new Promise<never>((_, rejeter) => {
+      minuterie = setTimeout(() => {
+        controleur.abort();
+        rejeter(new ErreurReseau());
+      }, options.delaiMs ?? DELAI_REQUETE_MS);
+    });
     let rep: Response;
     try {
-      rep = await appelerFetch(`${base}${chemin}`, init);
+      rep = await Promise.race([appelerFetch(`${base}${chemin}`, init), delai]);
     } catch {
       throw new ErreurReseau();
+    } finally {
+      clearTimeout(minuterie);
     }
     if (rep.ok) return rep;
     let erreur: ErreurApi;
