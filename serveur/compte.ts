@@ -24,6 +24,7 @@ interface LigneCompte extends Record<string, unknown> {
   cle_donnees_emballee: string;
   hachage_secours: string;
   generation: number;
+  cree_le: Date | string;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -32,7 +33,7 @@ const HACHAGE_FACTICE = 'pbkdf2-sha256$100000$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAA
 
 async function lireCompte(tx: Requeteur): Promise<LigneCompte | undefined> {
   const [c] = await tx.requete<LigneCompte>(
-    'SELECT sel, iterations, hachage_connexion, cle_donnees_emballee, hachage_secours, generation FROM compte WHERE id = 1',
+    'SELECT sel, iterations, hachage_connexion, cle_donnees_emballee, hachage_secours, generation, cree_le FROM compte WHERE id = 1',
   );
   return c;
 }
@@ -56,7 +57,7 @@ export function sante(): Response {
 export async function etatCompte(env: Environnement): Promise<Response> {
   return env.base.transaction(async (tx) => {
     const c = await lireCompte(tx);
-    const etat: EtatCompte = c ? { existe: true, sel: c.sel, iterations: c.iterations, generation: c.generation } : { existe: false };
+    const etat: EtatCompte = c ? { existe: true, sel: c.sel, iterations: c.iterations, generation: c.generation, creeLe: new Date(c.cree_le).toISOString() } : { existe: false };
     return reponseJson(etat);
   });
 }

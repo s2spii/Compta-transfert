@@ -117,6 +117,8 @@ export const schemaEtatCompte = z.object({
   sel: z.string().optional(),
   iterations: z.int().optional(),
   generation: z.int().optional(),
+  /** Identité du compte : date de création (ISO). Change si le compte est remis à zéro puis recréé. */
+  creeLe: z.string().optional(),
 });
 export type EtatCompte = z.infer<typeof schemaEtatCompte>;
 

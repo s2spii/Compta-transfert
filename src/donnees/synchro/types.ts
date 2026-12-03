@@ -11,6 +11,8 @@ export interface EtatSynchroLocal {
   raccordement: 'fait' | 'premier' | 'generation';
   derniereErreur: string | null;
   ignores: number;
+  /** `creeLe` du compte serveur au moment de la connexion : détecte un compte recréé. */
+  compteCreeLe?: string | null;
 }
 
 export interface CleDonneesLocale {

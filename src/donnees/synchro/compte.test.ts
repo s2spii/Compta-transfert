@@ -7,7 +7,8 @@ import { creerAppareils } from '@/test/appareils';
 import { creerServeurDeTest, type ServeurDeTest } from '@/test/serveurSynchro';
 import { db, viderBase } from '../db';
 import { ErreurMetier, ErreurValidation } from '../erreurs';
-import { creerOperation } from '../operations';
+import { ajouterPieceJointe } from '../piecesJointes';
+import { creerOperation, modifierOperation, purgerOperation, supprimerOperation } from '../operations';
 import { ErreurApi, ErreurReseau, definirClientApi, type ClientApi } from './client';
 import {
   aDesDonneesMetier,
@@ -183,7 +184,7 @@ describe('parcours du compte', () => {
     await expect(reinitialiserMotDePasse(code, 'nouveau mot de passe 2', OPT)).rejects.toThrow(/Aucun appareil connecté/);
   });
 
-  it('remise à zéro puis nouveau compte : A fusionne et renvoie tout', async () => {
+  it('remise à zéro, nouveau compte depuis un autre appareil, puis A fusionne : tout est renvoyé', async () => {
     await sur('A');
     await creerOperation(saisie({ montantCentimes: 1000 }));
     const code = await creerSurA();
@@ -192,9 +193,13 @@ describe('parcours du compte', () => {
     expect(await lireCleDonneesBrute()).toBeNull();
     expect(await montants()).toEqual([1000]);
 
-    await creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: 'autre mot de passe 3', nomAppareil: 'A', ...OPT });
     await sur('B');
-    expect(await connecterAppareil({ motDePasse: 'autre mot de passe 3', nomAppareil: 'B', ...OPT })).toEqual({ raccordementRequis: false });
+    await creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: 'autre mot de passe 3', nomAppareil: 'B', ...OPT });
+    await sur('A');
+    expect(await connecterAppareil({ motDePasse: 'autre mot de passe 3', nomAppareil: 'A', ...OPT })).toEqual({ raccordementRequis: true });
+    await choisirRaccordement('fusionner');
+    await sur('B');
+    await synchroniser();
     expect(await montants()).toEqual([1000]);
   });
 
@@ -232,5 +237,114 @@ describe('parcours du compte', () => {
     const op = (await db.operations.toArray())[0]!;
     await db.operations.put({ ...op, demo: true });
     expect(await contientDemo()).toBe(true);
+  });
+
+  it('secours : la génération locale n’est pas modifiée (le moteur détecte la restauration ailleurs)', async () => {
+    const code = await creerSurA();
+    await clients.A!.restaurationCompte(1);
+    await reinitialiserMotDePasse(code, 'nouveau mot de passe 2', OPT);
+    expect((await lireEtatSynchro()).generation).toBe(1);
+    await expect(synchroniser()).rejects.toMatchObject({ name: 'ErreurGenerationPerimee' });
+  });
+
+  it('secours refusé quand le compte en ligne a été recréé depuis la connexion de l’appareil', async () => {
+    const codeA = await creerSurA();
+    await clients.B!.remiseAZero({ codeSecours: codeA });
+    await sur('B');
+    await creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: 'autre mot de passe 3', nomAppareil: 'B', ...OPT });
+    await sur('A');
+    // A garde l'ancienne clé de données ; même avec un code valide du nouveau compte, la ré-emballer casserait le compte.
+    await expect(reinitialiserMotDePasse('AAAAA-AAAAA-AAAAA-AAAAA-AAAAA', 'nouveau mot de passe 2', OPT)).rejects.toThrow(/recréé/);
+  });
+
+  it('une erreur non réseau pendant la première synchro ne fait pas perdre le code de secours', async () => {
+    await sur('A');
+    await creerOperation(saisie());
+    definirClientApi({ ...clients.A!, pull: () => Promise.reject(new ErreurApi(500, 'interne', 'Panne serveur.')) });
+    const { codeSecours } = await creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: MDP, nomAppareil: 'A', ...OPT });
+    expect(codeSecours).toMatch(/^([0-9A-Z]{5}-){4}[0-9A-Z]{5}$/);
+    expect((await lireEtatSynchro()).derniereErreur).not.toBeNull();
+  });
+
+  it('connexion d’un appareil sans données : les anciennes suppressions en attente sont abandonnées', async () => {
+    await sur('A');
+    const op = await creerOperation(saisie({ montantCentimes: 1000 }));
+    await creerSurA2();
+    await sur('B');
+    await db.outbox.add({ entite: 'operation', entiteId: op.id, action: 'delete', horodatage: new Date().toISOString(), version: 9 } as never);
+    expect(await connecterAppareil({ motDePasse: MDP, nomAppareil: 'B', ...OPT })).toEqual({ raccordementRequis: false });
+    expect(await db.outbox.filter((o) => o.entite !== 'audit').count()).toBe(0);
+    expect(await montants()).toEqual([1000]);
+    await sur('A');
+    await synchroniser();
+    expect(await montants()).toEqual([1000]);
+  });
+
+  describe('raccordement après une restauration ailleurs (génération)', () => {
+    /** A et B synchronisés sur X et Y ; A restaure le compte ; B modifie X, purge Y et ajoute un justificatif. */
+    async function preparer() {
+      await sur('A');
+      await creerOperation(saisie({ montantCentimes: 1000, commentaire: 'X' }));
+      const y = await creerOperation(saisie({ montantCentimes: 2000, commentaire: 'Y' }));
+      await creerSurA2();
+      await sur('B');
+      await connecterAppareil({ motDePasse: MDP, nomAppareil: 'B', ...OPT });
+      expect(await montants()).toEqual([1000, 2000]);
+      await clients.A!.restaurationCompte(1);
+      const x = (await db.operations.toArray()).find((o) => o.commentaire === 'X')!;
+      await modifierOperation(x.id, { commentaire: 'X modifiée' });
+      await supprimerOperation(y.id);
+      await purgerOperation(y.id);
+      await ajouterPieceJointe(new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }), 'scan.png');
+      await expect(synchroniser()).rejects.toMatchObject({ name: 'ErreurGenerationPerimee' });
+      expect((await lireEtatSynchro()).raccordement).toBe('generation');
+      return { x, y };
+    }
+
+    /** Client B dont le pull échoue : on observe l'état juste après le raccordement, avant toute synchro. */
+    const horsPull = () => definirClientApi({ ...clients.B!, pull: () => Promise.reject(new ErreurReseau()) });
+
+    it('remplacer : instantané, outbox réduite à l’audit, génération mise à jour, justificatifs gardés', async () => {
+      await preparer();
+      horsPull();
+      await choisirRaccordement('remplacer');
+      const etat = await lireEtatSynchro();
+      expect(etat).toMatchObject({ raccordement: 'fait', generation: 2, curseur: 0 });
+      expect(await db.revisionsSynchro.count()).toBe(0);
+      expect(await db.instantanes.count()).toBe(1);
+      expect(await db.operations.count()).toBe(0);
+      expect(await db.piecesJointes.count()).toBe(1);
+      expect((await db.outbox.toArray()).every((o) => o.entite === 'audit')).toBe(true);
+      // Le journal d'audit n'est jamais vidé.
+      expect(await db.audit.count()).toBeGreaterThan(0);
+
+      definirClientApi(clients.B!);
+      await synchroniser();
+      // Le compte restauré est vide : B repart exactement de lui.
+      expect(await montants()).toEqual([]);
+      expect(await db.piecesJointes.count()).toBe(1);
+    });
+
+    it('fusionner : instantané, modifications en attente gardées (édition), génération mise à jour, justificatifs gardés', async () => {
+      const { x, y } = await preparer();
+      horsPull();
+      await choisirRaccordement('fusionner');
+      const etat = await lireEtatSynchro();
+      expect(etat).toMatchObject({ raccordement: 'fait', generation: 2, curseur: 0 });
+      expect(await db.revisionsSynchro.count()).toBe(0);
+      expect(await db.instantanes.count()).toBe(1);
+      expect(await db.piecesJointes.count()).toBe(1);
+      expect((await db.operations.toArray()).map((o) => o.id)).toEqual([x.id]);
+      expect((await db.operations.get(x.id))?.commentaire).toBe('X modifiée');
+      expect(await db.operations.get(y.id)).toBeUndefined();
+      // Les entrées en attente (édition, suppression, justificatif) restent à envoyer.
+      expect((await db.outbox.toArray()).some((o) => o.entite === 'operation' && o.entiteId === y.id && o.action === 'delete')).toBe(true);
+
+      definirClientApi(clients.B!);
+      await synchroniser();
+      expect((await db.operations.get(x.id))?.commentaire).toBe('X modifiée');
+      expect(await db.operations.get(y.id)).toBeUndefined();
+      expect((await lireEtatSynchro()).raccordement).toBe('fait');
+    });
   });
 });

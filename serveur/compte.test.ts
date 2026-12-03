@@ -57,7 +57,13 @@ describe('compte et sessions', () => {
   it('GET /api/compte : absent puis présent', async () => {
     expect((await appeler(env, 'GET', '/api/compte')).corps).toEqual({ existe: false });
     await creerCompte();
-    expect((await appeler(env, 'GET', '/api/compte')).corps).toEqual({ existe: true, sel: 'c2VsLXRlc3Q=', iterations: 600000, generation: 1 });
+    expect((await appeler(env, 'GET', '/api/compte')).corps).toEqual({
+      existe: true,
+      sel: 'c2VsLXRlc3Q=',
+      iterations: 600000,
+      generation: 1,
+      creeLe: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) as unknown,
+    });
   });
 
   it('création : mauvais code → 403, bon code → 201 + cookie, seconde création → 409', async () => {
