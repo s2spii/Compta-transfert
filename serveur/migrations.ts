@@ -14,6 +14,8 @@ CREATE TABLE enregistrements (tbl text NOT NULL, id text NOT NULL, rev bigint NO
 CREATE INDEX enregistrements_rev ON enregistrements (rev);
 CREATE TABLE morceaux_pieces (piece_id text NOT NULL, indice int NOT NULL, contenu bytea NOT NULL, PRIMARY KEY (piece_id, indice));
 CREATE TABLE tentatives (cle text PRIMARY KEY, echecs int NOT NULL DEFAULT 0, bloque_jusqu timestamptz);`,
+  // Migration 2 : identifiant de la dernière restauration (propagation idempotente).
+  'ALTER TABLE compte ADD COLUMN derniere_restauration text',
 ];
 
 export async function migrer(base: Base): Promise<void> {

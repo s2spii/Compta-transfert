@@ -1,6 +1,5 @@
 // Échange des paquets chiffrés : pull, push, restauration, espace, justificatifs. Le serveur n'interprète jamais `contenu`.
-import { z } from 'zod';
-import { LIMITE_PULL, QUOTA_OCTETS, TAILLE_MORCEAU_PIECE, schemaRequetePush, type EnregistrementServeur, type ResultatPush, type TableSynchro } from '../src/domaine/synchro';
+import { LIMITE_PULL, QUOTA_OCTETS, TAILLE_MORCEAU_PIECE, schemaRequeteRestauration, schemaRequetePush, type EnregistrementServeur, type ResultatPush, type TableSynchro } from '../src/domaine/synchro';
 import type { Requeteur } from './base';
 import { ErreurHttp, lireCorps, lireOctets, reponseJson } from './http';
 import type { Environnement } from './routeur';
@@ -148,17 +147,21 @@ export async function push(req: Request, env: Environnement): Promise<Response> 
   });
 }
 
-const schemaRestauration = z.object({ generation: z.int().min(1) });
-
 export async function restaurer(req: Request, env: Environnement): Promise<Response> {
-  const corps = await lireCorps(req, schemaRestauration);
+  const corps = await lireCorps(req, schemaRequeteRestauration);
   return env.base.transaction(async (tx) => {
     await exigerSession(tx, req, env.maintenant());
     await tx.requete('SELECT pg_advisory_xact_lock($1)', [VERROU_PUSH]);
-    if ((await lireGeneration(tx)) !== corps.generation) throw perimee();
+    const courante = await lireGeneration(tx);
+    if (courante !== corps.generation) {
+      // Même restauration rejouée (réponse perdue, autre onglet) : déjà appliquée.
+      const [c] = await tx.requete<{ derniere_restauration: string | null }>('SELECT derniere_restauration FROM compte WHERE id = 1');
+      if (c?.derniere_restauration === corps.restaurationId) return reponseJson({ generation: courante });
+      throw perimee();
+    }
     await tx.requete("DELETE FROM enregistrements WHERE tbl <> 'audit'");
     await tx.requete('DELETE FROM morceaux_pieces');
-    const [c] = await tx.requete<{ generation: number }>('UPDATE compte SET generation = generation + 1 WHERE id = 1 RETURNING generation');
+    const [c] = await tx.requete<{ generation: number }>('UPDATE compte SET generation = generation + 1, derniere_restauration = $1 WHERE id = 1 RETURNING generation', [corps.restaurationId]);
     return reponseJson({ generation: Number(c?.generation) });
   });
 }

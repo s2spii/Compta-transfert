@@ -93,6 +93,10 @@ export const schemaRequetePush = z.object({
   generation: z.int().min(1),
   changements: z.array(schemaChangement).max(500),
 });
+/** Restauration du compte : `restaurationId` rend la requête rejouable sans effet de bord. */
+export const schemaRequeteRestauration = z.object({ generation: z.int().min(1), restaurationId: z.string().min(1).max(100) });
+export type RequeteRestauration = z.infer<typeof schemaRequeteRestauration>;
+
 export type RequetePush = z.infer<typeof schemaRequetePush>;
 
 export const schemaResultatPush = z.discriminatedUnion('statut', [

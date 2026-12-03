@@ -75,7 +75,7 @@ export interface ClientApi {
   remiseAZero(c: RemiseAZero): Promise<void>;
   pull(depuis: number, generation: number): Promise<ReponsePull>;
   push(r: RequetePush): Promise<ReponsePush>;
-  restaurationCompte(generation: number): Promise<{ generation: number }>;
+  restaurationCompte(generation: number, restaurationId: string): Promise<{ generation: number }>;
   espace(): Promise<{ octets: number; quotaOctets: number }>;
   envoyerMorceau(pieceId: string, indice: number, octets: Uint8Array, generation: number): Promise<void>;
   lireMorceau(pieceId: string, indice: number): Promise<Uint8Array>;
@@ -200,8 +200,8 @@ export function creerClientApi(options: { base?: string; fetch?: typeof fetch; d
     async push(r) {
       return json(schemaReponsePush, await jsonBrut('POST', '/api/synchro', r));
     },
-    async restaurationCompte(generation) {
-      return json(schemaGeneration, await jsonBrut('POST', '/api/synchro/restauration', { generation }));
+    async restaurationCompte(generation, restaurationId) {
+      return json(schemaGeneration, await jsonBrut('POST', '/api/synchro/restauration', { generation, restaurationId }));
     },
     async espace() {
       return json(schemaEspace, await jsonBrut('GET', '/api/synchro/espace'));

@@ -266,6 +266,20 @@ describe('Paramètres › Sauvegarde et démonstration', () => {
     expect(await screen.findByText(/Tous vos appareils reviendront à cet état\./)).toBeInTheDocument();
   });
 
+  it('la confirmation de restauration d’un instantané annonce le retour de tous les appareils quand la synchro est active', async () => {
+    const u = userEvent.setup();
+    const { creerInstantane } = await import('@/sauvegarde/instantanes');
+    const { modifierEtatSynchro } = await import('@/donnees/synchro/etat');
+    await creerOperation({ dateHeure: '2026-11-30T10:00:00.000Z', operateur: 'WU', type: 'ENVOI', montantCentimes: 1000 });
+    await creerInstantane('manuel');
+    await modifierEtatSynchro({ actif: true });
+    monter();
+    await section('Sauvegarde');
+    await u.click(await screen.findByRole('button', { name: /Restaurer l’instantané du/ }));
+    const dialogue = await screen.findByRole('alertdialog').catch(() => screen.findByRole('dialog'));
+    expect(within(dialogue).getByText(/Tous vos appareils reviendront à cet état\./)).toBeInTheDocument();
+  });
+
   it('refuse un fichier de restauration invalide sans rien modifier', async () => {
     const u = userEvent.setup();
     await creerOperation({ dateHeure: '2026-11-30T10:00:00.000Z', operateur: 'WU', type: 'ENVOI', montantCentimes: 1000 });

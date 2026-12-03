@@ -7,6 +7,7 @@ import { useRef, useState, type ChangeEvent } from 'react';
 import { formaterDateHeure } from '@/domaine/dates';
 import type { Parametres } from '@/domaine/types';
 import { messageErreur } from '@/donnees/erreurs';
+import { lireEtatSynchro } from '@/donnees/synchro/etat';
 import { creerInstantane, LIBELLES_MOTIF_INSTANTANE, listerInstantanes, NOMBRE_INSTANTANES_CONSERVES, type ResumeInstantane } from '@/sauvegarde/instantanes';
 import { restaurerInstantane } from '@/sauvegarde/restauration';
 import { Badge } from '@/ui/Badge';
@@ -57,6 +58,7 @@ function ListeInstantanes() {
   const toast = useToast();
   const instantanes = useLiveQuery(listerInstantanes, []);
   const [aRestaurer, setARestaurer] = useState<ResumeInstantane | null>(null);
+  const synchroActive = useLiveQuery(async () => (await lireEtatSynchro()).actif, [], false);
   // Revue K (défaut n° 2) : une seule exécution à la fois (verrou synchrone, double clic).
   const action = useActionUnique();
   const creation = action.enCours;
@@ -117,7 +119,7 @@ function ListeInstantanes() {
             <>
               Les données actuelles seront remplacées par celles du <span className="chiffres font-semibold">{formaterDateHeure(aRestaurer.creeLe)}</span>.
               Une copie des données actuelles est gardée avant (instantané « Avant une restauration ») et les pièces jointes actuelles sont
-              conservées.
+              conservées.{synchroActive ? ' Tous vos appareils reviendront à cet état.' : ''}
             </>
           ) : null
         }

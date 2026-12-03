@@ -34,7 +34,7 @@ export async function verifierPrealableRestauration(): Promise<boolean> {
 
 /** Lève le drapeau « restauration à propager » (à appeler dans la transaction de restauration locale). */
 export async function marquerRestaurationAPropager(): Promise<void> {
-  await modifierEtatSynchro({ restaurationAPropager: true });
+  await modifierEtatSynchro({ restaurationAPropager: true, restaurationId: crypto.randomUUID() });
 }
 
 /**
@@ -46,6 +46,10 @@ export async function propagerApresRestauration(): Promise<void> {
   try {
     await synchroniser();
   } catch (e) {
-    await modifierEtatSynchro({ derniereErreur: e instanceof Error ? e.message : 'Erreur de synchronisation.' });
+    const etat = await lireEtatSynchro();
+    // Le cycle a déjà noté « non_connecte » ou « restauration_concurrente » : on ne les écrase pas.
+    if (etat.derniereErreur === 'non_connecte' || etat.derniereErreur === 'restauration_concurrente') return;
+    const enAttente = etat.restaurationAPropager && e instanceof ErreurMetier && e.code === 'reseau';
+    await modifierEtatSynchro({ derniereErreur: enAttente ? 'restauration_en_attente' : e instanceof Error ? e.message : 'Erreur de synchronisation.' });
   }
 }

@@ -1,6 +1,6 @@
 // @vitest-environment node
 /** Restauration d'une sauvegarde sur un appareil synchronisé : tout le compte revient à la sauvegarde. */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SaisieOperation } from '@/domaine/schemas';
 import { db, viderBase } from '@/donnees/db';
 import { ErreurMetier } from '@/donnees/erreurs';
@@ -64,13 +64,17 @@ describe('restauration sur un appareil synchronisé', () => {
     const sauvegarde = await preparer();
     await creerOperation(saisie(3000));
     await synchroniser();
+    await sur('B');
+    await synchroniser();
+    expect(await montants()).toEqual([1000, 2000, 3000]);
+    await sur('A');
     await restaurerSauvegarde(sauvegarde);
     expect(await montants()).toEqual([1000, 2000]);
     expect(await lireEtatSynchro()).toMatchObject({ generation: 2, restaurationAPropager: false, raccordement: 'fait', derniereErreur: null });
     expect(await db.outbox.count()).toBe(0);
 
     await sur('B');
-    expect(await montants()).toEqual([1000, 2000]);
+    expect(await montants()).toEqual([1000, 2000, 3000]);
     await expect(synchroniser()).rejects.toMatchObject({ name: 'ErreurGenerationPerimee' });
     await choisirRaccordement('remplacer');
     expect(await montants()).toEqual([1000, 2000]);
@@ -140,12 +144,12 @@ describe('restauration sur un appareil synchronisé', () => {
     let calls = 0;
     definirClientApi({
       ...clients.A!,
-      restaurationCompte: (g) => (++calls === 1 ? Promise.reject(new ErreurReseau()) : clients.A!.restaurationCompte(g)),
+      restaurationCompte: (g, id) => (++calls === 1 ? Promise.reject(new ErreurReseau()) : clients.A!.restaurationCompte(g, id)),
     });
     await restaurerSauvegarde(sauvegarde);
     expect(await montants()).toEqual([1000, 2000]);
     // Ancienne génération conservée, drapeau levé, erreur claire.
-    expect(await lireEtatSynchro()).toMatchObject({ generation: 1, restaurationAPropager: true, derniereErreur: expect.stringContaining('injoignable') as unknown });
+    expect(await lireEtatSynchro()).toMatchObject({ generation: 1, restaurationAPropager: true, derniereErreur: 'restauration_en_attente' });
 
     await synchroniser(); // le planificateur réessaie
     expect(await lireEtatSynchro()).toMatchObject({ generation: 2, restaurationAPropager: false, derniereErreur: null });
@@ -171,12 +175,95 @@ describe('restauration sur un appareil synchronisé', () => {
     expect(await montants()).toEqual([1000, 2000]);
   });
 
-  it('une restauration en attente est propagée avant une nouvelle restauration', async () => {
+  it('une restauration en attente est propagée (identifiant propre) avant une nouvelle restauration', async () => {
     const sauvegarde = await preparer();
-    await modifierEtatSynchro({ restaurationAPropager: true });
+    await modifierEtatSynchro({ restaurationAPropager: true, restaurationId: 'ancienne' });
+    const ids: string[] = [];
+    definirClientApi({ ...clients.A!, restaurationCompte: (g, id) => (ids.push(id), clients.A!.restaurationCompte(g, id)) });
     await restaurerSauvegarde(sauvegarde);
     // Génération 2 : propagation en attente ; 3 : la nouvelle restauration.
-    expect(await lireEtatSynchro()).toMatchObject({ generation: 3, restaurationAPropager: false });
+    expect(ids).toHaveLength(2);
+    expect(ids[0]).toBe('ancienne');
+    expect(ids[1]).not.toBe('ancienne');
+    expect(await lireEtatSynchro()).toMatchObject({ generation: 3, restaurationAPropager: false, restaurationId: null });
+  });
+
+  it('réponse perdue après la validation serveur : la nouvelle tentative est idempotente, les données restaurées arrivent sur B', async () => {
+    const sauvegarde = await preparer();
+    await creerOperation(saisie(3000));
+    await synchroniser();
+    let calls = 0;
+    definirClientApi({
+      ...clients.A!,
+      restaurationCompte: async (g, id) => {
+        const r = await clients.A!.restaurationCompte(g, id);
+        if (++calls === 1) throw new ErreurReseau(); // le serveur a validé, la réponse est perdue
+        return r;
+      },
+    });
+    await restaurerSauvegarde(sauvegarde);
+    expect(await lireEtatSynchro()).toMatchObject({ generation: 1, restaurationAPropager: true, raccordement: 'fait', derniereErreur: 'restauration_en_attente' });
+    await synchroniser();
+    expect(await lireEtatSynchro()).toMatchObject({ generation: 2, restaurationAPropager: false, raccordement: 'fait', derniereErreur: null });
+    expect(calls).toBe(2);
+    expect(await montants()).toEqual([1000, 2000]);
+    await sur('B');
+    await expect(synchroniser()).rejects.toMatchObject({ name: 'ErreurGenerationPerimee' });
+    await choisirRaccordement('remplacer');
+    expect(await montants()).toEqual([1000, 2000]);
+  });
+
+  it('deux propagations simultanées de la même restauration : la seconde reçoit la réponse idempotente', async () => {
+    await preparer();
+    const [r1, r2] = await Promise.all([clients.A!.restaurationCompte(1, 'meme'), clients.A!.restaurationCompte(1, 'meme')]);
+    expect(r1).toEqual({ generation: 2 });
+    expect(r2).toEqual({ generation: 2 });
+  });
+
+  it('restauration faite entre-temps depuis un autre appareil : raccordement demandé, erreur « restauration_concurrente »', async () => {
+    const sauvegarde = await preparer();
+    definirClientApi({ ...clients.A!, restaurationCompte: () => Promise.reject(new ErreurReseau()) });
+    await restaurerSauvegarde(sauvegarde);
+    await clients.B!.restaurationCompte(1, 'autre-appareil');
+    definirClientApi(clients.A!);
+    await expect(synchroniser()).rejects.toMatchObject({ name: 'ErreurGenerationPerimee' });
+    expect(await lireEtatSynchro()).toMatchObject({ raccordement: 'generation', derniereErreur: 'restauration_concurrente', restaurationAPropager: true });
+    const instantanes = await db.instantanes.count();
+    await choisirRaccordement('remplacer');
+    expect(await db.instantanes.count()).toBe(instantanes + 1);
+    expect(await lireEtatSynchro()).toMatchObject({ raccordement: 'fait', restaurationAPropager: false, generation: 2 });
+  });
+
+  it('échec de l’écriture locale après la propagation : drapeau conservé, le cycle suivant recommence sans effet de bord', async () => {
+    const sauvegarde = await preparer();
+    const erreur = vi.spyOn(db.outbox, 'bulkAdd').mockRejectedValueOnce(new Error('quota'));
+    await restaurerSauvegarde(sauvegarde);
+    erreur.mockRestore();
+    expect(await lireEtatSynchro()).toMatchObject({ generation: 1, restaurationAPropager: true });
+    await synchroniser();
+    expect(await lireEtatSynchro()).toMatchObject({ generation: 2, restaurationAPropager: false, restaurationId: null, derniereErreur: null });
+    expect(await db.outbox.count()).toBe(0);
+    await sur('B');
+    await expect(synchroniser()).rejects.toMatchObject({ name: 'ErreurGenerationPerimee' });
+    await choisirRaccordement('remplacer');
+    expect(await montants()).toEqual([1000, 2000]);
+  });
+
+  it('tant que la restauration n’est pas propagée, ni pull ni push', async () => {
+    const sauvegarde = await preparer();
+    let pull = 0;
+    let push = 0;
+    definirClientApi({
+      ...clients.A!,
+      restaurationCompte: () => Promise.reject(new ErreurReseau()),
+      pull: (...a) => (pull++, clients.A!.pull(...a)),
+      push: (...a) => (push++, clients.A!.push(...a)),
+    });
+    await restaurerSauvegarde(sauvegarde);
+    const avant = pull; // le pré-cycle a tiré avant la restauration
+    await expect(synchroniser()).rejects.toBeInstanceOf(ErreurReseau);
+    expect(pull).toBe(avant);
+    expect(push).toBe(0);
   });
 
   it('sans synchronisation active : comportement inchangé', async () => {

@@ -15,6 +15,8 @@ export interface EtatSynchroLocal {
   compteCreeLe?: string | null;
   /** Restauration locale faite mais pas encore transmise au serveur : le prochain cycle la propage. */
   restaurationAPropager?: boolean;
+  /** Identifiant aléatoire de cette restauration : rend sa transmission au serveur idempotente. */
+  restaurationId?: string | null;
 }
 
 export interface CleDonneesLocale {

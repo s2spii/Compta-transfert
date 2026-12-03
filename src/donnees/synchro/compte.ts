@@ -121,7 +121,7 @@ async function nouvellesCles(motDePasse: string, options: OptionsCompte) {
 /** Repart de zéro côté local : curseur 0 et aucune révision (la génération et le curseur du serveur ont pu changer). */
 async function reinitialiserSuivi(modifs: { generation: number; appareilId: string; raccordement: 'fait' | 'premier'; compteCreeLe: string | null }): Promise<void> {
   await db.revisionsSynchro.clear();
-  await modifierEtatSynchro({ actif: true, curseur: 0, derniereErreur: null, ignores: 0, derniereSynchroLe: null, ...modifs });
+  await modifierEtatSynchro({ actif: true, curseur: 0, derniereErreur: null, ignores: 0, derniereSynchroLe: null, restaurationAPropager: false, restaurationId: null, ...modifs });
 }
 
 export async function aDesDonneesMetier(): Promise<boolean> {
@@ -237,7 +237,7 @@ export async function choisirRaccordement(choix: 'fusionner' | 'remplacer'): Pro
     await remplirOutboxAudit();
   }
 
-  await modifierEtatSynchro({ raccordement: 'fait', restaurationAPropager: false });
+  await modifierEtatSynchro({ raccordement: 'fait', restaurationAPropager: false, restaurationId: null });
   await tracer(`Raccordement de l'appareil : ${libelle}.`, { choix });
   await synchroniserSiReseau();
 }

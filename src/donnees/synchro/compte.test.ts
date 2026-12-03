@@ -278,7 +278,7 @@ describe('parcours du compte', () => {
 
   it('secours : la génération locale n’est pas modifiée (le moteur détecte la restauration ailleurs)', async () => {
     const code = await creerSurA();
-    await clients.A!.restaurationCompte(1);
+    await clients.A!.restaurationCompte(1, 'r-1');
     await reinitialiserMotDePasse(code, 'nouveau mot de passe 2', OPT);
     expect((await lireEtatSynchro()).generation).toBe(1);
     await expect(synchroniser()).rejects.toMatchObject({ name: 'ErreurGenerationPerimee' });
@@ -327,7 +327,7 @@ describe('parcours du compte', () => {
       await sur('B');
       await connecterAppareil({ motDePasse: MDP, nomAppareil: 'B', ...OPT });
       expect(await montants()).toEqual([1000, 2000]);
-      await clients.A!.restaurationCompte(1);
+      await clients.A!.restaurationCompte(1, 'r-1');
       const x = (await db.operations.toArray()).find((o) => o.commentaire === 'X')!;
       await modifierOperation(x.id, { commentaire: 'X modifiée' });
       await supprimerOperation(y.id);

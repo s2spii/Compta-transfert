@@ -49,7 +49,7 @@ describe('client API de synchro', () => {
     expect((await a.espace()).octets).toBeGreaterThan(0);
     const push = await a.push({ generation, changements: [{ table: 'operations', id: 'o1', revBase: 0, supprime: false, contenu: 'x' }] });
     expect(push.resultats[0]?.statut).toBe('accepte');
-    expect(await a.restaurationCompte(generation)).toEqual({ generation: 2 });
+    expect(await a.restaurationCompte(generation, 'r-1')).toEqual({ generation: 2 });
   });
 
   it('réseau coupé : ErreurReseau, puis rétabli', async () => {

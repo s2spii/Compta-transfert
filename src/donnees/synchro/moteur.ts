@@ -363,7 +363,8 @@ async function executerCycle(options: OptionsSynchro): Promise<ResultatSynchro> 
       // Session expirée ou révoquée : « Reconnectez cet appareil », l'outbox est conservée.
       await modifierEtatSynchro({ derniereErreur: 'non_connecte' });
     } else if (erreur instanceof ErreurApi && erreur.code === 'generation_perimee') {
-      await modifierEtatSynchro({ raccordement: 'generation' });
+      // Restauration locale en attente doublée par une autre restauration : le choix Fusionner / Remplacer la protège par un instantané.
+      await modifierEtatSynchro({ raccordement: 'generation', ...(etat.restaurationAPropager ? { derniereErreur: 'restauration_concurrente' } : {}) });
       throw new ErreurGenerationPerimee();
     }
     throw erreur; // réseau et autres : état inchangé

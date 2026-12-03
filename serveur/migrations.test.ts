@@ -15,7 +15,7 @@ describe('migrations', () => {
     base = await creerBasePglite();
     await migrer(base);
     await migrer(base);
-    expect(await base.requete('SELECT count(*)::int AS n FROM schema_migrations')).toEqual([{ n: 1 }]);
+    expect(await base.requete('SELECT count(*)::int AS n FROM schema_migrations')).toEqual([{ n: 2 }]);
   });
 
   it('transaction annulée sur erreur', async () => {

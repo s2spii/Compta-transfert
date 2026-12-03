@@ -371,7 +371,7 @@ describe('synchroniser', () => {
 
   it('génération changée ailleurs → ErreurGenerationPerimee et raccordement = generation', async () => {
     const { a, b } = await deuxAppareils();
-    await a.restaurationCompte(1);
+    await a.restaurationCompte(1, 'r-1');
     await appareils.activer('B');
     await creerOperation(saisie());
     await expect(synchroniser({ client: b })).rejects.toBeInstanceOf(ErreurGenerationPerimee);

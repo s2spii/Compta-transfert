@@ -30,6 +30,10 @@ import {
 const MESSAGE_DONNEE_INVALIDE =
   'Erreur de synchronisation : une donnée envoyée par un autre appareil n’est pas lisible sur celui-ci. Mettez à jour l’application sur cet appareil (rechargez la page), puis synchronisez.';
 
+const MESSAGE_RESTAURATION_CONCURRENTE =
+  'Une autre restauration a été faite depuis un autre appareil pendant que celle-ci attendait d’être envoyée. Vos données restaurées sont conservées dans une copie de sécurité locale (Paramètres › Sauvegarde), créée au moment où vous choisirez Fusionner ou Remplacer.';
+const MESSAGE_RESTAURATION_EN_ATTENTE = 'Restauration pas encore transmise à vos autres appareils : elle le sera dès le retour de la connexion.';
+
 /** Texte d'état exact de la section. */
 export function texteStatut(vue: VueSynchro): string {
   switch (vue.statut) {
@@ -44,11 +48,12 @@ export function texteStatut(vue: VueSynchro): string {
     case 'reconnexion':
       return 'Reconnectez cet appareil : la session a expiré ou a été révoquée.';
     case 'raccordement':
-      return 'Choisissez comment raccorder cet appareil.';
+      return vue.erreur === 'restauration_concurrente' ? MESSAGE_RESTAURATION_CONCURRENTE : 'Choisissez comment raccorder cet appareil.';
     case 'en_cours':
       return 'Synchronisation en cours…';
     case 'erreur':
       if (vue.erreur === ERREUR_DONNEE_DISTANTE_INVALIDE) return MESSAGE_DONNEE_INVALIDE;
+      if (vue.erreur === 'restauration_en_attente') return MESSAGE_RESTAURATION_EN_ATTENTE;
       return `Erreur de synchronisation : ${(vue.erreur ?? 'erreur inconnue').replace(/[.\s]+$/, '')}.`;
   }
 }

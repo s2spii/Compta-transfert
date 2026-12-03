@@ -112,11 +112,22 @@ describe('synchro serveur', () => {
 
   it('restauration : génération +1, enregistrements vidés, ancien push → 409 generation_perimee', async () => {
     await pousser([chg('a')]);
-    expect(await appeler(env, 'POST', '/api/synchro/restauration', { generation: 2 }, cookie)).toMatchObject({ statut: 409 });
-    const r = await appeler(env, 'POST', '/api/synchro/restauration', { generation: 1 }, cookie);
+    expect(await appeler(env, 'POST', '/api/synchro/restauration', { generation: 2, restaurationId: 'r-0' }, cookie)).toMatchObject({ statut: 409 });
+    const r = await appeler(env, 'POST', '/api/synchro/restauration', { generation: 1, restaurationId: 'r-1' }, cookie);
     expect(r).toMatchObject({ statut: 200, corps: { generation: 2 } });
     expect(await pousser([chg('b')], 1)).toMatchObject({ statut: 409, corps: { code: 'generation_perimee' } });
     expect(((await tirer(0, 2)).corps as ReponsePull).enregistrements).toEqual([]);
+  });
+
+  it('restauration idempotente : même identifiant rejoué → 200 sans nouvelle génération ; autre identifiant → 409', async () => {
+    await pousser([chg('a')]);
+    const demande = (generation: number, restaurationId: string) => appeler(env, 'POST', '/api/synchro/restauration', { generation, restaurationId }, cookie);
+    expect(await demande(1, 'r-A')).toMatchObject({ statut: 200, corps: { generation: 2 } });
+    expect(await demande(1, 'r-A')).toMatchObject({ statut: 200, corps: { generation: 2 } });
+    expect(await base.requete('SELECT generation, derniere_restauration FROM compte')).toEqual([{ generation: 2, derniere_restauration: 'r-A' }]);
+    expect(await demande(1, 'r-B')).toMatchObject({ statut: 409, corps: { code: 'generation_perimee' } });
+    expect(await demande(2, 'r-B')).toMatchObject({ statut: 200, corps: { generation: 3 } });
+    expect(await demande(1, 'r-A')).toMatchObject({ statut: 409 });
   });
 
   it('pièce : PUT puis GET identique ; pierre tombale → morceaux supprimés ; morceau trop gros → 413', async () => {
@@ -141,7 +152,7 @@ describe('synchro serveur', () => {
     expect(avant).toMatchObject({ contenu: 'premier', rev: 2 });
     expect((await pousser([chg('y', 0, { table: 'audit', supprime: true })])).statut).toBe(400);
     await brut('PUT', '/api/pieces/p/0?generation=1', new Uint8Array(5));
-    await appeler(env, 'POST', '/api/synchro/restauration', { generation: 1 }, cookie);
+    await appeler(env, 'POST', '/api/synchro/restauration', { generation: 1, restaurationId: 'r-1' }, cookie);
     const apres = ((await tirer(0, 2)).corps as ReponsePull).enregistrements;
     expect(apres.map((e) => e.id)).toEqual(['x']);
     expect(await base.requete('SELECT 1 FROM morceaux_pieces')).toEqual([]);
