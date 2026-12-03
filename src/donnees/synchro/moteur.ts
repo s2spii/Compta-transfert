@@ -11,6 +11,8 @@
  *   transaction qui applique la page ; un justificatif dont le téléchargement échoue arrête le
  *   cycle avec le curseur juste avant lui ;
  * - une donnée distante illisible ou invalide est ignorée et comptée (`ignores`), le reste passe ;
+ *   si une modification locale de cet enregistrement attend, la version serveur n'est jamais
+ *   écrasée : la modification reste en attente et l'état porte `ERREUR_DONNEE_DISTANTE_INVALIDE` ;
  * - la révision serveur de chaque enregistrement est mémorisée : le pull saute l'écho des envois
  *   de l'appareil (sinon une modification locale ultérieure passerait pour un conflit).
  */
@@ -20,7 +22,17 @@ import { chiffrerEnregistrement } from '@/securite/paquetSynchro';
 import { db } from '../db';
 import { ErreurMetier } from '../erreurs';
 import { clientApi, ErreurApi, type ClientApi } from './client';
-import { empreinteParametres, estConflit, integrerDistant, noterRevision, parametresModifies, preparerDistant, supprimerEntrees, type Distant } from './conflits';
+import {
+  empreinteParametres,
+  estConflit,
+  integrerDistant,
+  modificationEnAttente,
+  noterRevision,
+  parametresModifies,
+  preparerDistant,
+  supprimerEntrees,
+  type Distant,
+} from './conflits';
 import { cleRevision, lireCleDonnees, lireEtatSynchro, modifierEtatSynchro } from './etat';
 import { envoyerContenuPiece } from './pieces';
 import { ErreurDonneeDistante, lireLocal } from './serialisation';
@@ -49,6 +61,12 @@ export class ErreurRaccordementRequis extends ErreurMetier {
   }
 }
 
+/**
+ * `derniereErreur` quand une version serveur illisible (écrite par une application plus récente ?)
+ * bloque l'envoi d'une modification locale : l'interface invite à mettre l'application à jour.
+ */
+export const ERREUR_DONNEE_DISTANTE_INVALIDE = 'donnee_distante_invalide';
+
 export interface OptionsSynchro {
   client?: ClientApi;
   maintenant?: () => Date;
@@ -73,6 +91,11 @@ interface Cycle {
   maintenant: () => Date;
   progression: OptionsSynchro['progression'];
   compteurs: Omit<ResultatSynchro, 'termineLe'>;
+  /**
+   * Enregistrements dont la version serveur est illisible alors qu'une modification locale attend :
+   * jamais envoyés pendant ce cycle (voir `ERREUR_DONNEE_DISTANTE_INVALIDE`).
+   */
+  bloques: Set<string>;
 }
 
 const tablesCycle = () => [...TABLES_SYNCHRO.map((t) => db.table(t)), db.outbox, db.synchro, db.revisionsSynchro];
@@ -81,15 +104,19 @@ function signalerProgression(c: Cycle): void {
   c.progression?.({ recus: c.compteurs.recus, envoyes: c.compteurs.envoyes });
 }
 
-async function ajouterIgnores(n: number): Promise<void> {
-  if (n === 0) return;
-  const etat = await lireEtatSynchro();
-  await modifierEtatSynchro({ ignores: etat.ignores + n });
+/**
+ * Version serveur illisible face à une modification locale en attente (le plus souvent : une
+ * application plus ancienne que celle de l'autre appareil). Elle n'est jamais écrasée : la
+ * modification locale reste en attente, sans révision notée, et l'enregistrement n'est plus envoyé
+ * pendant le cycle. L'erreur reste affichée jusqu'à un cycle qui ne rencontre plus ce cas.
+ */
+function bloquer(c: Cycle, table: TableSynchro, id: string): void {
+  c.bloques.add(cleRevision(table, id));
 }
 
 // ─── Pull ───────────────────────────────────────────────────────────────────
 
-type Prepare = { rev: number } & ({ etat: 'connu' } | { etat: 'ignore' } | { etat: 'pret'; distant: Distant });
+type Prepare = { rev: number } & ({ etat: 'connu' } | { etat: 'ignore'; table: TableSynchro; id: string } | { etat: 'pret'; distant: Distant });
 
 async function tirer(c: Cycle): Promise<void> {
   let curseur = (await lireEtatSynchro()).curseur;
@@ -116,7 +143,7 @@ async function tirer(c: Cycle): Promise<void> {
           arret = { erreur };
           break;
         }
-        prepares.push({ rev: e.rev, etat: 'ignore' });
+        prepares.push({ rev: e.rev, etat: 'ignore', table: e.table, id: e.id });
       }
     }
     // Page traitée en partie (arrêt réseau, plafond mémoire) : le curseur s'arrête au dernier
@@ -124,16 +151,26 @@ async function tirer(c: Cycle): Promise<void> {
     const complete = prepares.length === page.enregistrements.length;
     const nouveauCurseur = complete ? page.curseur : (prepares.at(-1)?.rev ?? curseur);
     const bilan = await db.transaction('rw', tablesCycle(), async () => {
-      const b = { recus: 0, conflits: 0, ignores: 0 };
+      const b = { recus: 0, conflits: 0, ignores: 0, bloques: 0 };
       for (const p of prepares) {
-        if (p.etat === 'ignore') b.ignores += 1;
+        if (p.etat === 'ignore') {
+          // Illisible : sauté et compté, sauf si une modification locale attend (jamais écrasée).
+          if (await modificationEnAttente(p.table, p.id)) {
+            bloquer(c, p.table, p.id);
+            b.bloques += 1;
+          } else b.ignores += 1;
+        }
         if (p.etat !== 'pret') continue;
         const issue = await integrerDistant(p.distant, c.maintenant().toISOString());
         b.recus += 1;
         if (estConflit(issue)) b.conflits += 1;
       }
       const etat = await lireEtatSynchro();
-      await modifierEtatSynchro({ curseur: nouveauCurseur, ignores: etat.ignores + b.ignores });
+      await modifierEtatSynchro({
+        curseur: nouveauCurseur,
+        ignores: etat.ignores + b.ignores,
+        ...(b.bloques > 0 ? { derniereErreur: ERREUR_DONNEE_DISTANTE_INVALIDE } : {}),
+      });
       return b;
     });
     c.compteurs.recus += bilan.recus;
@@ -177,6 +214,7 @@ function grouper(entrees: readonly OutboxSynchro[]): Groupe[] {
 /** Changement à envoyer pour un enregistrement, d'après son état local ACTUEL ; `null` s'il n'y a rien à envoyer. */
 async function preparerEnvoi(c: Cycle, g: Groupe, idMax: number): Promise<Envoi | null> {
   const cle = cleRevision(g.table, g.id);
+  if (c.bloques.has(cle)) return null; // entrées gardées, voir `bloquer`
   const revision = await db.revisionsSynchro.get(cle);
   let valeur: Record<string, unknown> | undefined;
   if (g.table === 'piecesJointes') {
@@ -235,7 +273,7 @@ async function envoyerLot(c: Cycle, lot: readonly Envoi[], idMax: number): Promi
   }
 
   const bilan = await db.transaction('rw', tablesCycle(), async () => {
-    const b = { envoyes: 0, conflits: 0, ignores: 0, aRenvoyer: false };
+    const b = { envoyes: 0, conflits: 0, bloques: 0, aRenvoyer: false };
     for (const r of reponse.resultats) {
       const cle = cleRevision(r.table, r.id);
       const envoi = envois.get(cle);
@@ -250,22 +288,20 @@ async function envoyerLot(c: Cycle, lot: readonly Envoi[], idMax: number): Promi
       if (!actuels.has(cle)) continue; // non préparé (arrêt) : revu au prochain cycle
       const actuel = actuels.get(cle);
       if (!actuel) {
-        // Version serveur illisible : signalée, puis remplacée par celle de cet appareil au tour suivant.
-        await noterRevision(cle, r.actuel.rev, (await db.revisionsSynchro.get(cle))?.empreinte);
-        b.ignores += 1;
-        b.aRenvoyer = true;
+        // Version serveur illisible : jamais écrasée (révision non notée, entrées gardées, plus d'envoi ce cycle).
+        bloquer(c, r.table, r.id);
+        b.bloques += 1;
         continue;
       }
       const issue = await integrerDistant(actuel, c.maintenant().toISOString());
       if (estConflit(issue)) b.conflits += 1;
       if (issue === 'local' || issue === 'fusion') b.aRenvoyer = true;
     }
-    await ajouterIgnores(b.ignores);
+    if (b.bloques > 0) await modifierEtatSynchro({ derniereErreur: ERREUR_DONNEE_DISTANTE_INVALIDE });
     return b;
   });
   c.compteurs.envoyes += bilan.envoyes;
   c.compteurs.conflits += bilan.conflits;
-  c.compteurs.ignores += bilan.ignores;
   signalerProgression(c);
   if (arret !== null) throw arret.erreur;
   return bilan.aRenvoyer;
@@ -311,6 +347,7 @@ async function executerCycle(options: OptionsSynchro): Promise<ResultatSynchro> 
     maintenant: options.maintenant ?? (() => new Date()),
     progression: options.progression,
     compteurs: { recus: 0, envoyes: 0, conflits: 0, ignores: 0 },
+    bloques: new Set(),
   };
   try {
     await tirer(c);
@@ -326,7 +363,7 @@ async function executerCycle(options: OptionsSynchro): Promise<ResultatSynchro> 
     throw erreur; // réseau et autres : état inchangé
   }
   const termineLe = c.maintenant().toISOString();
-  await modifierEtatSynchro({ derniereSynchroLe: termineLe, derniereErreur: null });
+  await modifierEtatSynchro({ derniereSynchroLe: termineLe, derniereErreur: c.bloques.size > 0 ? ERREUR_DONNEE_DISTANTE_INVALIDE : null });
   return { ...c.compteurs, termineLe };
 }
 

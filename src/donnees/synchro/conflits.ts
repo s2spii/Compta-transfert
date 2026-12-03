@@ -139,6 +139,21 @@ export async function supprimerEntrees(table: TableSynchro, id: string, idMax?: 
   await db.outbox.bulkDelete(ids);
 }
 
+/**
+ * Règle unique d'une modification locale en attente : des entrées d'outbox pour l'enregistrement ;
+ * pour les paramètres, il faut en plus que les champs synchronisés aient changé. Jamais pour l'audit.
+ */
+function estEnAttente(table: TableSynchro, entrees: readonly OutboxSynchro[], local: Record<string, unknown> | undefined, revision: RevisionSynchro | undefined): boolean {
+  if (table === 'audit' || entrees.length === 0) return false;
+  return table !== 'parametres' || parametresModifies(local, revision);
+}
+
+/** Une modification locale de cet enregistrement attend-elle d'être envoyée ? (dans une transaction) */
+export async function modificationEnAttente(table: TableSynchro, id: string): Promise<boolean> {
+  const [revision, entrees, local] = await Promise.all([db.revisionsSynchro.get(cleRevision(table, id)), entreesOutbox(table, id), lireLocal(table, id)]);
+  return estEnAttente(table, entrees, local, revision);
+}
+
 export async function noterRevision(cle: string, rev: number, empreinte: string | undefined): Promise<void> {
   const revision: RevisionSynchro = { cle, rev };
   if (empreinte !== undefined) revision.empreinte = empreinte;
@@ -192,7 +207,7 @@ export async function integrerDistant(d: Distant, maintenant: string): Promise<I
 
   const [revision, entrees, local] = await Promise.all([db.revisionsSynchro.get(cle), entreesOutbox(d.table, d.id), lireLocal(d.table, d.id)]);
   const empreinteDistante = d.table === 'parametres' && valeur ? empreinteParametres(valeur) : undefined;
-  const enAttente = entrees.length > 0 && (d.table !== 'parametres' || parametresModifies(local, revision));
+  const enAttente = estEnAttente(d.table, entrees, local, revision);
 
   if (!enAttente) {
     await appliquerDistant(d.table, d.id, valeur, contenu);

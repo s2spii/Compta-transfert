@@ -113,6 +113,9 @@ describe('appliquerDistant', () => {
     const meta = { id: 'pj-1', nom: 'scan.png', typeMime: 'image/png', tailleOctets: 3, creeLe: '2026-12-01T10:00:00.000Z', morceaux: 1 };
     await expect(appliquerDistant('piecesJointes', 'pj-1', meta)).rejects.toBeInstanceOf(ErreurDonneeDistante);
     await expect(appliquerDistant('piecesJointes', 'pj-1', meta, new Blob([new Uint8Array(4)]))).rejects.toBeInstanceOf(ErreurDonneeDistante);
+    await expect(appliquerDistant('piecesJointes', 'pj-1', { ...meta, morceaux: 2 }, new Blob([new Uint8Array([1, 2, 3])]))).rejects.toBeInstanceOf(
+      ErreurDonneeDistante,
+    );
     await appliquerDistant('piecesJointes', 'pj-1', meta, new Blob([new Uint8Array([1, 2, 3])]));
     const pj = await db.piecesJointes.get('pj-1');
     expect(pj?.contenu.type).toBe('image/png');
