@@ -7,6 +7,7 @@ import { formaterJour } from '@/domaine/dates';
 import { messageErreur } from '@/donnees/erreurs';
 import { apercuRetraitDemo, chargerDonneesDemo, retirerDonneesDemo } from '@/donnees/demo';
 import { useEtatDemo } from '@/donnees/hooks';
+import { lireEtatSynchro } from '@/donnees/synchro/etat';
 import { pluriel } from '@/domaine/texte';
 import { demanderStockagePersistant, formaterOctets, lireEtatStockage, type EtatStockage } from '@/pwa/stockage';
 import { VERSION_APP } from '@/sauvegarde/version';
@@ -194,6 +195,7 @@ export function SectionDemo() {
 
 export function SectionAPropos() {
   const enLigne = useEnLigne();
+  const synchro = useLiveQuery(() => lireEtatSynchro(), []);
   const horsLignePret = typeof navigator !== 'undefined' && 'serviceWorker' in navigator && navigator.serviceWorker.controller !== null;
   return (
     <Section id="a-propos" titre="À propos">
@@ -205,10 +207,13 @@ export function SectionAPropos() {
         <dt className="text-encre-douce">Connexion</dt>
         <dd>{enLigne ? 'En ligne' : 'Hors ligne'}</dd>
       </dl>
-      <p className="mt-4 max-w-prose rounded-champ bg-bic-clair px-4 py-3 font-semibold text-bic">
-        Aucune donnée ne quitte cet appareil : pas de compte, pas de serveur, pas de statistiques d’usage. Tout est enregistré dans ce
-        navigateur.
-      </p>
+      {synchro === undefined ? null : (
+        <p className="mt-4 max-w-prose rounded-champ bg-bic-clair px-4 py-3 font-semibold text-bic">
+          {synchro.actif
+            ? 'Vos données sont synchronisées entre vos appareils, uniquement chiffrées : ni l’hébergeur ni la base de données ne peuvent les lire.'
+            : 'Aucune donnée ne quitte cet appareil : pas de compte, pas de serveur, pas de statistiques d’usage. Tout est enregistré dans ce navigateur.'}
+        </p>
+      )}
     </Section>
   );
 }

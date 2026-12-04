@@ -17,6 +17,7 @@ import {
   connecterAppareil,
   contientDemo,
   creerCompteSynchro,
+  MESSAGE_DEMO_CREATION,
   remettreCompteAZero,
   reinitialiserMotDePasse,
 } from '@/donnees/synchro/compte';
@@ -152,16 +153,34 @@ function EtapeCodeSecours({ code, onFermer }: { code: string; onFermer: () => vo
   );
 }
 
+/** `null` tant que la vérification court ; sinon vrai si l'appareil contient les données de démonstration. */
+function useContientDemo(): boolean | null {
+  const [demo, setDemo] = useState<boolean | null>(null);
+  useEffect(() => {
+    let actif = true;
+    void contientDemo().then((d) => {
+      if (actif) setDemo(d);
+    });
+    return () => {
+      actif = false;
+    };
+  }, []);
+  return demo;
+}
+
 function FormulaireCreation({ onFermer, onCree, requeteEnCours }: { onFermer: () => void; onCree: (code: string) => void; requeteEnCours: MutableRefObject<boolean> }) {
   const [codeInscription, setCodeInscription] = useState('');
   const [motDePasse, setMotDePasse] = useState('');
   const [confirmation, setConfirmation] = useState('');
   const [erreur, setErreur] = useState<string | null>(null);
   const action = useActionUnique();
+  // Même règle que « Fusionner » : la démonstration ne doit pas partir vers le compte.
+  const demo = useContientDemo();
 
   const soumettre = (e: FormEvent) => {
     e.preventDefault();
     void action.executer(async () => {
+      if (demo !== false) return;
       if (codeInscription.trim() === '') return setErreur('Saisissez le code d’inscription.');
       const probleme = verifierNouveauMotDePasse(motDePasse, confirmation);
       if (probleme) return setErreur(probleme);
@@ -185,6 +204,11 @@ function FormulaireCreation({ onFermer, onCree, requeteEnCours }: { onFermer: ()
 
   return (
     <form onSubmit={soumettre} noValidate className="flex flex-col gap-5">
+      {demo === true ? (
+        <p role="note" className="rounded-champ bg-attention-fond px-3 py-2 text-attention">
+          {MESSAGE_DEMO_CREATION}
+        </p>
+      ) : null}
       <ChampTexte
         libelle="Code d’inscription"
         aide="Le code fourni par le propriétaire du service."
@@ -203,7 +227,7 @@ function FormulaireCreation({ onFermer, onCree, requeteEnCours }: { onFermer: ()
         nom="synchro-creation"
       />
       <MessageErreur message={erreur} />
-      <PiedDialogue onAnnuler={onFermer} libelle="Créer le compte" chargement={action.enCours} />
+      <PiedDialogue onAnnuler={onFermer} libelle="Créer le compte" chargement={action.enCours} desactive={demo !== false} />
     </form>
   );
 }

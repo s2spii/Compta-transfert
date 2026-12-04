@@ -390,6 +390,17 @@ describe('parcours du compte', () => {
     expect(await lireEtatSynchro()).toMatchObject({ actif: true, derniereErreur: null });
   });
 
+  it('création refusée sur un appareil qui contient les données de démonstration, avant tout appel au serveur', async () => {
+    await sur('A');
+    const op = await creerOperation(saisie());
+    await db.operations.put({ ...op, demo: true });
+    await expect(creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: MDP, nomAppareil: 'A', ...OPT })).rejects.toThrow(
+      /données de démonstration/,
+    );
+    expect(await clients.A!.etatCompte()).toEqual({ existe: false });
+    expect((await lireEtatSynchro()).actif).toBe(false);
+  });
+
   it('détecte données métier et démonstration', async () => {
     expect(await aDesDonneesMetier()).toBe(false);
     expect(await contientDemo()).toBe(false);

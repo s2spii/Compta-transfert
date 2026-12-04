@@ -47,6 +47,10 @@ import { sousVerrouSynchro } from './verrou';
 /** Plancher d'itérations PBKDF2 accepté pour un compte (spec : ≥ 310 000). */
 export const ITERATIONS_MIN_SERVEUR = 310_000;
 
+/** Même règle que « Fusionner » : la démonstration ne doit pas partir vers le compte. */
+export const MESSAGE_DEMO_CREATION =
+  'Cet appareil contient des données de démonstration : retirez-les d’abord (Paramètres › Démonstration) avant de créer le compte.';
+
 export interface OptionsCompte {
   /** Itérations des nouvelles clés (défaut `ITERATIONS_SYNCHRO`). */
   iterations?: number;
@@ -152,6 +156,7 @@ export async function creerCompteSynchro(
   p: { codeInscription: string; motDePasse: string; nomAppareil: string } & OptionsCompte,
 ): Promise<{ codeSecours: string; synchro: Promise<void> }> {
   exigerLongueur(normaliser(p.motDePasse));
+  if (await contientDemo()) throw new ErreurMetier('etat_invalide', MESSAGE_DEMO_CREATION);
   const { cles, sel, iterations } = await nouvellesCles(p.motDePasse, p);
   const brute = genererCleDonnees();
   const codeSecours = genererCodeSecours();

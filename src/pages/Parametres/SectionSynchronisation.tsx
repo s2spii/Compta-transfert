@@ -9,7 +9,7 @@ import { QUOTA_OCTETS } from '@/domaine/synchro';
 import { clientApi, type Appareil } from '@/donnees/synchro/client';
 import { ERREUR_DONNEE_DISTANTE_INVALIDE } from '@/donnees/synchro/moteur';
 import { demanderSynchro } from '@/donnees/synchro/planificateur';
-import { useSynchro, type VueSynchro } from '@/donnees/synchro/hooks';
+import { PLAFOND_EN_ATTENTE, useSynchro, type VueSynchro } from '@/donnees/synchro/hooks';
 import { deconnecterAppareil } from '@/donnees/synchro/compte';
 import { Badge } from '@/ui/Badge';
 import { Bouton } from '@/ui/Bouton';
@@ -42,6 +42,7 @@ export function texteStatut(vue: VueSynchro): string {
     case 'a_jour':
       return vue.derniereSynchroLe ? `À jour — dernière synchronisation ${formaterDateHeure(vue.derniereSynchroLe)}.` : 'À jour.';
     case 'en_attente':
+      if (vue.enAttente > PLAFOND_EN_ATTENTE) return `Plus de ${new Intl.NumberFormat('fr-FR').format(PLAFOND_EN_ATTENTE)} modifications en attente d’envoi.`;
       return `${vue.enAttente} modification${vue.enAttente > 1 ? 's' : ''} en attente d’envoi.`;
     case 'hors_ligne':
       return 'Hors ligne : les modifications seront envoyées au retour de la connexion.';

@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { db, viderBase } from '@/donnees/db';
 import { lireParametres } from '@/donnees/parametres';
 import { creerOperation } from '@/donnees/operations';
+import { modifierEtatSynchro, oublierSynchroLocale } from '@/donnees/synchro/etat';
 import type { SauvegardeValidee } from '@/sauvegarde/format';
 import { FournisseurToasts } from '@/ui/Toasts';
 import PageParametres from './index';
@@ -26,6 +27,29 @@ async function section(nom: RegExp | string) {
 
 beforeEach(async () => {
   await viderBase();
+});
+
+describe('Paramètres › À propos', () => {
+  it('synchronisation inactive : tout reste sur l’appareil', async () => {
+    await oublierSynchroLocale();
+    monter();
+    const aPropos = await section('À propos');
+    expect(await within(aPropos).findByText(/Aucune donnée ne quitte cet appareil/)).toBeInTheDocument();
+    expect(within(aPropos).queryByText(/synchronisées entre vos appareils/)).not.toBeInTheDocument();
+  });
+
+  it('synchronisation active : la promesse dit que les données circulent, uniquement chiffrées', async () => {
+    await modifierEtatSynchro({ actif: true, raccordement: 'fait' });
+    monter();
+    const aPropos = await section('À propos');
+    expect(
+      await within(aPropos).findByText(
+        'Vos données sont synchronisées entre vos appareils, uniquement chiffrées : ni l’hébergeur ni la base de données ne peuvent les lire.',
+      ),
+    ).toBeInTheDocument();
+    expect(within(aPropos).queryByText(/Aucune donnée ne quitte cet appareil/)).not.toBeInTheDocument();
+    await oublierSynchroLocale();
+  });
 });
 
 describe('Paramètres › Général', () => {

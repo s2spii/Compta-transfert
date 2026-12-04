@@ -4,10 +4,11 @@ import { createMemoryRouter, RouterProvider } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { viderBase } from '@/donnees/db';
 import { ErreurApi, definirClientApi, type ClientApi } from '@/donnees/synchro/client';
+import type * as Compte from '@/donnees/synchro/compte';
 import type * as Planificateur from '@/donnees/synchro/planificateur';
 import { modifierEtatSynchro, oublierSynchroLocale } from '@/donnees/synchro/etat';
 import { FournisseurToasts } from '@/ui/Toasts';
-import { SectionSynchronisation } from './SectionSynchronisation';
+import { SectionSynchronisation, texteStatut } from './SectionSynchronisation';
 
 // Les dérivations de clés (600 000 itérations) sont trop lentes pour un test de composant.
 const compte = vi.hoisted(() => ({
@@ -21,7 +22,10 @@ const compte = vi.hoisted(() => ({
   aDesDonneesMetier: vi.fn(),
   contientDemo: vi.fn(),
 }));
-vi.mock('@/donnees/synchro/compte', () => compte);
+vi.mock('@/donnees/synchro/compte', async (importOriginal) => ({
+  ...compte,
+  MESSAGE_DEMO_CREATION: (await importOriginal<typeof Compte>()).MESSAGE_DEMO_CREATION,
+}));
 
 const planif = vi.hoisted(() => ({ demanderSynchro: vi.fn() }));
 vi.mock('@/donnees/synchro/planificateur', async (importOriginal) => ({
@@ -132,6 +136,37 @@ describe('Paramètres › Synchronisation', () => {
     terminer({ codeSecours: 'ZZZZ-EFGH-JKMN-PQRS-TVWX' });
     expect(await within(dialogue).findByText('ZZZZ-EFGH-JKMN-PQRS-TVWX')).toBeInTheDocument();
     expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('création : refusée tant que l’appareil contient les données de démonstration', async () => {
+    const u = userEvent.setup();
+    compte.contientDemo.mockResolvedValue(true);
+    monter();
+    const dialogue = await remplirCreation(u);
+    expect(
+      await within(dialogue).findByText(
+        'Cet appareil contient des données de démonstration : retirez-les d’abord (Paramètres › Démonstration) avant de créer le compte.',
+      ),
+    ).toBeInTheDocument();
+    const creer = within(dialogue).getByRole('button', { name: 'Créer le compte' });
+    expect(creer).toBeDisabled();
+    await u.click(creer);
+    expect(compte.creerCompteSynchro).not.toHaveBeenCalled();
+  });
+
+  it('création : sans démonstration, aucun avertissement et bouton actif', async () => {
+    const u = userEvent.setup();
+    monter();
+    const dialogue = await remplirCreation(u);
+    await waitFor(() => expect(within(dialogue).getByRole('button', { name: 'Créer le compte' })).toBeEnabled());
+    expect(within(dialogue).queryByText(/données de démonstration/)).not.toBeInTheDocument();
+  });
+
+  it('texte d’état : au-delà du plafond, « plus de 1 000 modifications »', () => {
+    const vue = { statut: 'en_attente', derniereSynchroLe: null, erreur: null, ignores: 0, recus: 0 } as const;
+    expect(texteStatut({ ...vue, enAttente: 1 })).toBe('1 modification en attente d’envoi.');
+    expect(texteStatut({ ...vue, enAttente: 1000 })).toBe('1000 modifications en attente d’envoi.');
+    expect(texteStatut({ ...vue, enAttente: 1001 })).toMatch(/^Plus de 1\s000 modifications en attente d’envoi\.$/u);
   });
 
   it('création : refuse un mot de passe trop court ou différent sans appeler le compte', async () => {

@@ -2,7 +2,7 @@ import { renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { db, viderBase } from '../db';
 import { modifierEtatSynchro } from './etat';
-import { useSynchro } from './hooks';
+import { PLAFOND_EN_ATTENTE, useSynchro } from './hooks';
 
 beforeEach(async () => {
   await viderBase();
@@ -26,6 +26,39 @@ describe('useSynchro', () => {
     await db.outbox.add({ entite: 'operation', entiteId: 'o1', action: 'upsert', horodatage: '2026-12-01T10:00:00.000Z', version: 1 });
     await db.outbox.add({ entite: 'operation', entiteId: 'o2', action: 'upsert', horodatage: '2026-12-01T10:00:00.000Z', version: 1 });
     await waitFor(() => expect(result.current).toMatchObject({ statut: 'en_attente', enAttente: 2 }));
+  });
+
+  it('en attente : enregistrements distincts hors journal d’audit, pas les lignes brutes de l’outbox', async () => {
+    await modifierEtatSynchro({ actif: true, derniereSynchroLe: '2026-12-01T10:00:00.000Z' });
+    const h = '2026-12-01T10:00:00.000Z';
+    await db.outbox.bulkAdd([
+      { entite: 'operation', entiteId: 'o1', action: 'upsert', horodatage: h, version: 1 },
+      { entite: 'operation', entiteId: 'o1', action: 'upsert', horodatage: h, version: 2 },
+      { entite: 'operation', entiteId: 'o1', action: 'delete', horodatage: h, version: 3 },
+      { entite: 'depot', entiteId: 'o1', action: 'upsert', horodatage: h, version: 1 },
+      { entite: 'audit', entiteId: 'a1', action: 'upsert', horodatage: h, version: 1 },
+      { entite: 'audit', entiteId: 'a2', action: 'upsert', horodatage: h, version: 1 },
+      { entite: 'parametres', entiteId: 'parametres', action: 'upsert', horodatage: h, version: 1 },
+    ]);
+    const { result } = renderHook(() => useSynchro());
+    await waitFor(() => expect(result.current).toMatchObject({ statut: 'en_attente', enAttente: 3 }));
+  });
+
+  it('en attente : seul le journal d’audit attend → à jour', async () => {
+    await modifierEtatSynchro({ actif: true });
+    await db.outbox.add({ entite: 'audit', entiteId: 'a1', action: 'upsert', horodatage: '2026-12-01T10:00:00.000Z', version: 1 });
+    const { result } = renderHook(() => useSynchro());
+    await waitFor(() => expect(result.current).toMatchObject({ statut: 'a_jour', enAttente: 0 }));
+  });
+
+  it('en attente : décompte plafonné pour une très grande outbox (requête vivante)', async () => {
+    await modifierEtatSynchro({ actif: true });
+    const h = '2026-12-01T10:00:00.000Z';
+    await db.outbox.bulkAdd(
+      Array.from({ length: PLAFOND_EN_ATTENTE + 50 }, (_, i) => ({ entite: 'operation' as const, entiteId: `o${i}`, action: 'upsert' as const, horodatage: h, version: 1 })),
+    );
+    const { result } = renderHook(() => useSynchro());
+    await waitFor(() => expect(result.current.enAttente).toBe(PLAFOND_EN_ATTENTE + 1));
   });
 
   it('reconnexion après non_connecte, raccordement et erreur', async () => {

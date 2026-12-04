@@ -30,7 +30,7 @@ export const configurationPwa: Partial<VitePWAOptions> = {
     name: 'Compta-Transfert',
     short_name: 'Compta-T',
     description:
-      'Suivi quotidien des transferts d’argent Western Union, RIA et MoneyGram : balances, journée, dépôts et rapprochement. Fonctionne sans Internet ; les données restent sur l’appareil.',
+      'Suivi quotidien des transferts d’argent Western Union, RIA et MoneyGram : balances, journée, dépôts et rapprochement. Hors ligne d’abord, synchronisation chiffrée facultative.',
     lang: 'fr',
     dir: 'ltr',
     start_url: '/',

@@ -1,4 +1,5 @@
 /** État de synchronisation observable par l'interface (aucune dépendance à `@/ui`). */
+import Dexie from 'dexie';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { db } from '../db';
@@ -7,8 +8,30 @@ import { abonnerExecution, type ExecutionSynchro } from './planificateur';
 
 export type StatutSynchro = 'desactivee' | 'raccordement' | 'en_cours' | 'a_jour' | 'en_attente' | 'hors_ligne' | 'reconnexion' | 'erreur';
 
+/**
+ * Au-delà, le nombre d'enregistrements en attente n'est plus compté exactement (`PLAFOND_EN_ATTENTE + 1`) :
+ * la requête est vivante et une outbox d'envoi complet peut compter des dizaines de milliers de lignes.
+ */
+export const PLAFOND_EN_ATTENTE = 1000;
+
+/**
+ * Enregistrements distincts en attente d'envoi, hors journal d'audit (qui accompagne chaque
+ * écriture) : une même opération modifiée trois fois compte pour une. Lecture des seules clés de
+ * l'index `[entite+entiteId]`, de part et d'autre de l'entité `audit`, bornée par le plafond.
+ */
+export async function compterEnAttente(): Promise<number> {
+  const borne = PLAFOND_EN_ATTENTE + 1;
+  const index = () => db.outbox.where('[entite+entiteId]');
+  const [avant, apres] = await Promise.all([
+    index().below(['audit', Dexie.minKey]).limit(borne).uniqueKeys(),
+    index().above(['audit', Dexie.maxKey]).limit(borne).uniqueKeys(),
+  ]);
+  return Math.min(avant.length + apres.length, borne);
+}
+
 export interface VueSynchro {
   statut: StatutSynchro;
+  /** Enregistrements distincts en attente (hors audit), au plus `PLAFOND_EN_ATTENTE + 1`. */
   enAttente: number;
   derniereSynchroLe: string | null;
   erreur: string | null;
@@ -32,7 +55,7 @@ function useConnecte(): boolean {
 
 export function useSynchro(): VueSynchro {
   const etat = useLiveQuery(() => lireEtatSynchro(), []);
-  const enAttente = useLiveQuery(() => db.outbox.count(), []) ?? 0;
+  const enAttente = useLiveQuery(() => compterEnAttente(), []) ?? 0;
   const enLigne = useConnecte();
   const [execution, setExecution] = useState<ExecutionSynchro>({ enCours: false, erreur: null, recus: 0, envoyes: 0 });
   useEffect(() => abonnerExecution(setExecution), []);
