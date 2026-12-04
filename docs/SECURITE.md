@@ -135,7 +135,7 @@ Fonction **facultative** : sans compte, rien de ce qui suit ne s'exécute. Déci
 - **Horloges** : « la plus récente gagne » se fonde sur `modifieLe`, donc sur l'horloge de chaque appareil. Une horloge très en avance ou en retard fausse l'arbitrage (la version écartée reste dans l'audit).
 - **Pas de synchronisation en arrière-plan** : rien ne part ni ne se met à jour tant que l'application est fermée.
 - Mot de passe oublié et plus aucun appareil connecté : seule une **remise à zéro** est possible (voir §7.3).
-- **Routage** : la règle `/* /index.html 200` de `_redirects` ne doit pas masquer `/api/*` ; à vérifier à chaque déploiement (`DEPLOIEMENT.md` §8.5).
+- **Routage** : la règle `/* /index.html 200` de `_redirects` ne doit pas masquer `/api/*` ; vérifié en production le 2026-12-04, à revérifier après tout changement de `_redirects` ou de la configuration de la fonction (`DEPLOIEMENT.md` §8.5).
 - La clé de données est stockée brute dans IndexedDB : elle n'est protégée que par l'appareil lui-même, comme le reste des données (voir §3 et §5).
 
 ## 8. Signaler un problème

@@ -183,6 +183,8 @@ L'offre gratuite de Neon met la base en veille après quelques minutes d'inactiv
    | `SYNCHRO_CODE_INSCRIPTION` | Code d'inscription choisi (§8.1) |
 
    Sans `DATABASE_URL`, la fonction répond `503` (« Base de données non configurée ») ; sans `SYNCHRO_CODE_INSCRIPTION`, aucune création de compte n'est possible (toujours refusée), ce qui est volontairement le comportement sûr par défaut.
+
+   Constaté sur l'offre gratuite (2026-12-04) : l'API Netlify refuse de choisir les portées (« Upgrade your Netlify account to set specific scopes ») et une valeur secrète ne peut pas s'appliquer à la portée `post_processing`. Saisies dans l'interface avec « Contains secret values », les deux variables sont acceptées en contexte **Production** avec les portées `builds`, `functions` et `runtime`, ce qui suffit à la fonction. **Toute modification d'une variable demande un redéploiement** pour que la fonction la voie.
 3. La fonction `netlify/functions/api.mts` est servie sur `/api/*` (`export const config = { path: '/api/*' }`). Le service worker exclut déjà `/api/` du repli de navigation.
 4. Région des fonctions : à régler dans Netlify (Site configuration › Functions › Region) sur une région d'Europe si l'offre le permet. Sinon la latence est un peu plus élevée, sans conséquence pour la confidentialité (données chiffrées).
 
@@ -198,6 +200,18 @@ npx netlify deploy --build --prod
 
 Ou relier le dépôt Git au site : chaque fusion sur la branche de production redéploie. L'adresse du site n'est pas à changer ensuite : la base IndexedDB de chaque appareil est liée à l'origine (voir §5).
 
+Depuis un environnement dont le réseau passe par un proxy HTTPS (session cloud, réseau d'entreprise), deux réglages ont été nécessaires pour le premier déploiement :
+
+```bash
+# La CLI (Node) n'utilise le proxy HTTPS_PROXY qu'avec cette variable (Node ≥ 22.21)
+export NODE_USE_ENV_PROXY=1
+npx netlify link --id <identifiant du site>
+# « Netlify Build » interroge un service d'extensions que le proxy peut bloquer :
+# construire localement, puis déployer sans l'étape de build de Netlify
+npm run build
+npx netlify deploy --no-build --prod --dir dist --functions netlify/functions
+```
+
 ### 8.5 Vérifications après déploiement
 
 Remplacer `https://MON-SITE.netlify.app` par l'adresse réelle (aucun identifiant dans l'URL) :
@@ -211,19 +225,31 @@ curl -s https://MON-SITE.netlify.app/api/compte
 curl -sI https://MON-SITE.netlify.app/ | grep -iE "content-security|x-frame|nosniff|cache-control"
 ```
 
-- **Routage `/api/*` et règle `_redirects` (à vérifier à chaque nouveau site)** : `public/_redirects` contient `/* /index.html 200`. Les fonctions Netlify configurées par `path` ont normalement priorité sur cette réécriture, mais cela n'a pas pu être vérifié hors d'un vrai déploiement. Si `curl …/api/sante` renvoie le HTML de l'application (page `<!doctype html>`) au lieu de `{"ok":true}`, la règle masque l'API : ajouter **avant** la règle générale, dans `public/_redirects`, `/api/*  /.netlify/functions/api  200`, puis redéployer.
+- **Routage `/api/*` et règle `_redirects`** : `public/_redirects` contient `/* /index.html 200`. **Vérifié en production le 2026-12-04** : la fonction configurée par `path` passe avant cette réécriture (`/api/sante` renvoie `{"ok":true}`, une adresse comme `/journee/2026-12-01` renvoie l'application). Si un jour `curl …/api/sante` renvoyait le HTML de l'application, la règle masquerait l'API : il faudrait alors exclure `/api/*` de la réécriture générale, puis redéployer.
+- **Script ajouté par Netlify** : sur l'offre gratuite, Netlify insère dans `index.html` un commentaire et un script `/.netlify/scripts/hud`. La CSP bloque les scripts et styles en ligne que ce script tente d'ajouter : des erreurs « Content Security Policy » apparaissent dans la console du navigateur, sans effet sur l'application. Ne pas assouplir la CSP pour les faire disparaître.
 - `/api/compte` renvoyant `503` : `DATABASE_URL` manquante ou mal copiée ; `500` : consulter les journaux de la fonction (Netlify › Logs › Functions) : une ligne `Erreur interne <nom> [<code SQLSTATE>] : <message>` (message tronqué à 200 caractères, chaîne de connexion masquée ; jamais de secret, de cookie ni de donnée).
 - Dans le navigateur : créer le compte (Paramètres › Synchronisation) avec le code d'inscription, noter le code de secours, puis connecter un second navigateur ou appareil et vérifier qu'une opération saisie sur l'un apparaît sur l'autre.
 - Une fois le compte créé, `/api/compte` répond `{"existe":true,…}` et toute nouvelle création est refusée : le code d'inscription ne sert plus (le retirer des variables est possible ; il faudra en définir un de nouveau pour recréer le compte après une remise à zéro).
 
-### 8.6 Exploitation
+### 8.6 Site en production
+
+- Adresse : **https://compta-transfert-7214e8.netlify.app** (site Netlify `compta-transfert-7214e8`).
+- Base : projet Neon `compta-transfert`, région `aws-eu-central-1` (Francfort), PostgreSQL 17.
+- Mis en ligne le 2026-12-04. Vérifications passées :
+  - en-têtes de sécurité, `sw.js` en `no-cache`, routage des pages ;
+  - `/api/sante` → `{"ok":true}` et `/api/compte` → `{"existe":false}` (base joignable, migrations appliquées) ;
+  - requêtes d'écriture sans en-tête anti-CSRF ou d'une autre origine → `403` ;
+  - manifeste valide et service worker actif dans Chromium.
+- Les variables `DATABASE_URL` et `SYNCHRO_CODE_INSCRIPTION` vivent uniquement dans Netlify (jamais dans le dépôt).
+
+### 8.7 Exploitation
 
 - **Sauvegardes** : la copie en ligne n'est pas une sauvegarde. Continuer d'exporter des sauvegardes chiffrées (README, §5 de l'utilisation).
 - **Espace** : Paramètres › Synchronisation affiche l'espace utilisé sur 512 Mo, avec une alerte à 80 %. Les offres gratuites visent des scans d'environ 50 Ko (une vingtaine par mois).
 - **Quotas gratuits** : les temps de calcul Neon et le nombre d'appels de fonctions de Netlify sont limités ; l'application évite l'interrogation permanente (5 minutes tant qu'elle est visible, rien quand elle est fermée).
 - **Mise à jour de l'application** : si un appareil affiche « Mettez à jour l'application » (une donnée écrite par une version plus récente n'est pas lisible), recharger la page sur cet appareil et accepter « Nouvelle version disponible ».
 
-### 8.7 Développement local
+### 8.8 Développement local
 
 ```bash
 npm run dev:api       # API locale sur http://localhost:8788 (base PGlite en mémoire, perdue à l'arrêt)
