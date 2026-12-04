@@ -13,7 +13,7 @@ Décisions détaillées : [`DECISIONS.md`](DECISIONS.md).
 3. **Rapprocher** chaque journée : balance calculée vs constatée, dépôts vs mouvements attendus, et **alerter** sur les incohérences, doublons, écarts.
 4. **Importer** les relevés CSV des opérateurs, quel que soit leur format, via des profils configurables sans réécriture du moteur.
 5. Fonctionner **sans Internet**, sans backend, avec sauvegarde/restauration complète et verrouillage optionnel.
-6. Préparer (sans l'implémenter) la synchronisation multi‑appareils, l'authentification et la sauvegarde cloud.
+6. Préparer la synchronisation multi‑appareils, l'authentification et la sauvegarde cloud — **réalisée par le lot 5** (synchronisation chiffrée facultative, D‑20).
 
 ## 2. Architecture
 
@@ -103,3 +103,4 @@ Après chaque lot : `npm run typecheck`, `npm run lint`, `npm test`, `npm run bu
 | 2 — Modules | ✅ Terminé | B, C, D, E, F livrés et commités séparément ; 599 tests verts, typecheck/lint/build OK ; hors-ligne vérifié en conditions réelles par F |
 | 3 — QA / revue | ✅ Terminé | G : 102 E2E verts (PC + mobile), 0 violation axe serious/critical (56 analyses), aucun débordement à 390 px, performances ×5 à ×100 sur 50 000 opérations (`docs/PERFORMANCE.md`). H : 19 défauts relevés ; I a corrigé les 9 de l'import (D-17) |
 | 4 — Finalisation | ✅ Terminé | J : 10 défauts restants corrigés (D-19 clôture figée, D-16 audit conservé). Revue ciblée K : 6 défauts, corrigés par L (double clic, confirmations D-19 partout, retrait de démo refigé, PIN). Final : 802 tests unitaires, 110 E2E verts, typecheck/lint/build OK |
+| 5 — Synchronisation multi-appareils | ✅ Terminé | Netlify + Neon, chiffrement de bout en bout, facultative : compte unique, protocole à révisions globales, conflits tracés, raccordement Fusionner / Remplacer, restauration propagée. 15 tâches (SDD), décision D‑20. Spec : `docs/superpowers/specs/2026-12-02-synchro-neon-design.md` ; plan : `docs/superpowers/plans/2026-12-02-synchro-neon.md`. Documentation : `docs/SECURITE.md` §7, `docs/ARCHITECTURE.md` §13, `docs/DEPLOIEMENT.md` §8. Reste à faire hors dépôt : déploiement réel et vérification de `/api/*` face à `_redirects` |

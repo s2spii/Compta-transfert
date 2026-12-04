@@ -20,6 +20,8 @@ src/
     texte.ts        Normalisation pour la recherche, nettoyage de saisie, pluriels
     doublons.ts     Normalisation de référence, empreinte, détection fort/probable (D-08)
     alertes.ts      detecterAlertes() — 7 types (D-07)
+    synchro.ts      Protocole partagé appareil/serveur : tables, limites, schémas Zod des requêtes (§13)
+    fusionSynchro.ts  Règles de fusion : gagnant, journées, paramètres synchronisés (§13)
     calculs/
       balances.ts   variations, journalBalance, calculerBalances, index par jour, agrégation
       journee.ts    recapJournee, comparaisons J-1/S-1/M-1, dépôts vs attendus
@@ -39,11 +41,14 @@ src/
     demo.ts         Données de démonstration
     cacheCalcul.ts  Historique complet (opérations, dépôts, journées, lots) lu une fois et partagé
     hooks.ts        Hooks React `useLiveQuery` prêts à l'emploi
+    synchro/        Moteur de synchronisation chiffrée (client) : voir §13
   export/         CSV (D-10), PDF (jsPDF à la demande), colonnes standard, téléchargement
   ui/             Composants accessibles + hooks d'interface
   coquille/       Mise en page, navigation, écran d'erreur
   pages/          Un dossier par écran — export par défaut — chargé à la demande
-  securite/       GardeVerrouillage (point d'extension PIN)
+  securite/       GardeVerrouillage (point d'extension PIN) ; clesSynchro.ts et paquetSynchro.ts (crypto de la synchro, §13)
+  serveur/        API de synchronisation (hors bundle de l'application) : routeur, compte, synchro, base (§13)
+  netlify/functions/api.mts   Fonction Netlify unique `/api/*` ; scripts/serveur-local.ts : même routeur sur PGlite
   pwa/            InvitationMiseAJour (service worker)
   routes.tsx      Déclaration UNIQUE des routes
   chemins.ts      Constructeurs de chemins
@@ -63,7 +68,9 @@ export ──► domaine, donnees/audit (uniquement)
 ui ─────► domaine, donnees/erreurs (uniquement)
 donnees ─► domaine        (jamais ui/pages)
 domaine ─► rien           (ni React, ni Dexie, ni autre couche ; date-fns et zod autorisés)
+serveur ─► domaine/synchro, domaine/fusionSynchro…, securite/pin (PAR CHEMINS RELATIFS)
 ```
+- **Synchronisation** : primitives crypto dans `src/securite/`, moteur dans `src/donnees/synchro/`, serveur dans `serveur/`. Le serveur (et `netlify/`, `scripts/`) n'importe que `src/domaine/**` et `src/securite/pin.ts`, **par chemins relatifs, jamais `@/`** (le bundler Netlify ne lit pas les alias), sans React ni Dexie : ESLint le vérifie (`eslint.config.js`). Les modules partagés (`domaine/synchro.ts`, `securite/…`) n'importent à l'exécution que par chemins relatifs.
 
 - `npm run lint` échoue si une règle est violée (`no-restricted-imports` dans `eslint.config.js`). Les fichiers de test sont exemptés.
 - **Les pages n'importent jamais `db` directement** pour écrire : elles passent par les repositories (sinon ni audit, ni outbox, ni verrou). Seule exception prévue : la sauvegarde/restauration (agent F) qui lit/écrit toutes les tables via `db` et `TABLES`.
@@ -244,7 +251,7 @@ Types : `ParametresCalcul` (un `Parametres` complet convient), `OperationCalcul`
 ## 6. API des données (`src/donnees/`)
 
 ### 6.1 `db.ts`
-`db` (instance Dexie typée), `creerBase(nom)`, `NOM_BASE`, `SCHEMA_V1`, `TABLES` (`operations, depots, piecesJointes, journees, importLots, profilsImport, audit, outbox, parametres, instantanes`), `viderBase()`.
+`db` (instance Dexie typée), `creerBase(nom)`, `NOM_BASE`, `SCHEMA_V1`, `TABLES` (`operations, depots, piecesJointes, journees, importLots, profilsImport, audit, outbox, parametres, instantanes, synchro, revisionsSynchro`), `SCHEMA_V2` (v2 : ajout des tables locales `synchro` et `revisionsSynchro`, clé `cle`, jamais sauvegardées ni synchronisées), `viderBase()`.
 
 Index (v1) :
 | Table | Clé | Index |
@@ -532,7 +539,9 @@ npm run lint        # 0 erreur, 0 avertissement attendu
 npm test            # Vitest
 npm run build       # build + service worker
 npm run e2e         # Playwright (build + preview sur :4173 ; projets « pc » 1280 px et « mobile » 390 px)
-npm run verifier    # les quatre premières d'un coup
+npm run verifier:serveur  # compile netlify/functions/api.mts en un fichier (bundle de la fonction)
+npm run e2e:synchro # E2E de synchronisation (deux navigateurs, serveur local)
+npm run verifier    # typecheck, lint, tests, verifier:serveur, build
 ```
 
 - Tests à côté du code : `*.test.ts(x)`. Environnement jsdom par défaut ; pour les tests qui manipulent des `Blob` dans IndexedDB, ajoutez `// @vitest-environment node` en tête de fichier (le `Blob` de jsdom n'est pas clonable par fake-indexeddb).
@@ -545,4 +554,81 @@ npm run verifier    # les quatre premières d'un coup
   - Service worker **bloqué** par défaut (`playwright.config.ts`) ; `test.use({ serviceWorkers: 'allow' })` dans les specs qui le concernent (fumée, hors ligne).
   - Utilitaires dans `e2e/outils.ts` : `chargerDemo`, `saisirOperation`, `choisirOption` (radios habillées), `ligneVisible` / `lignesTableau` (tableau PC ou cartes mobile), `carte`, `confirmerDialogue`, `verifierBalances…`, `attendrePageChargee`.
   - Fichiers à joindre : transmettez un contenu (`{ name, mimeType, buffer }`) plutôt qu'un chemin — Chromium ignore silencieusement un chemin contenant des caractères accentués (cas des dossiers `test-results/` nommés d'après le titre du test).
+- Synchronisation, tests :
+  - **Serveur de test** `creerServeurDeTest()` (`src/test/serveurSynchro.ts`) : le **routeur réel** (`serveur/routeur.ts`) sur une base **PGlite** en mémoire (`serveur/test/basePglite.ts`), sans réseau ; `nouveauClient()` renvoie un client API avec son propre pot à cookies (un client = un appareil), `couperReseau(client, true)` simule la panne.
+  - **Appareils simulés** `creerAppareils()` (`src/test/appareils.ts`) : plusieurs « appareils » sur l'unique base Dexie de test ; `activer('pc')` met de côté toutes les tables de l'appareil courant (état de synchro et Blobs compris) et charge celles de l'appareil demandé, ce qui permet de tester saisies hors ligne des deux côtés, conflits, suppressions, restaurations.
+  - Les tests des fonctions serveur (`serveur/*.test.ts`) utilisent la même base PGlite ; les itérations PBKDF2 sont abaissées par injection (`iterations`, `iterationsMin`) dans les tests seulement.
+  - E2E : `npm run e2e:synchro` (`playwright.synchro.config.ts`, `e2e/synchro.spec.ts`), séparé de `npm run e2e` ; le serveur est `scripts/serveur-local.ts` (dist/ + `/api/*`, port 4174).
 - Performance (50 000 opérations) : `npm run perf` (`playwright.perf.config.ts`, `e2e/perf/`), hors de `npm run e2e`. Résultats et méthode : `docs/PERFORMANCE.md`.
+
+## 13. Synchronisation multi-appareils chiffrée
+
+Fonction facultative (D‑20) : tant qu'aucun compte n'est créé, rien de ce qui suit ne s'exécute. Conception : `docs/superpowers/specs/2026-12-02-synchro-neon-design.md`. Sécurité (clés, sessions, menaces) : [`SECURITE.md`](SECURITE.md) §7. Mise en ligne : [`DEPLOIEMENT.md`](DEPLOIEMENT.md) §8.
+
+```
+ Appareil (PWA)                                  Netlify (fonction api.mts)           Neon
+ Dexie ─ outbox ─► moteur.ts ──chiffre──► client.ts ──HTTPS /api/*──► routeur.ts ──► compte, sessions,
+ (copie locale)    ▲ conflits.ts            (cookie ct_session)        compte.ts        enregistrements,
+                   │ planificateur.ts                                  synchro.ts       morceaux_pieces
+                   └─ pull ◄───────── paquets chiffrés ◄──────────────────────────────  tentatives
+```
+
+### 13.1 Modules de l'appareil
+
+| Module | Rôle |
+|---|---|
+| `src/domaine/synchro.ts` | Contrat partagé appareil/serveur, **pur** : `TABLES_SYNCHRO`, `TABLE_DE_ENTITE`, limites (`TAILLE_MAX_LOT` 4 Mo, `TAILLE_MAX_CONTENU`, `TAILLE_MORCEAU_PIECE` 1 Mo, `LIMITE_PULL` 500, `QUOTA_OCTETS` 512 Mo), `ITERATIONS_SYNCHRO` (600 000), `ENTETE_CSRF`, codes d'erreur de l'API, schémas Zod de toutes les requêtes et réponses, `normaliserCodeSecours` |
+| `src/domaine/fusionSynchro.ts` | Règles de fusion **pures** : `choisirGagnant` (`modifieLe`, puis `version`, puis le distant), `fusionnerJournees` (union dédoublonnée des événements ; statut, montants figés et balances constatées suivent l'événement le plus récent), `CHAMPS_PARAMETRES_SYNCHRONISES` et leur extraction/application (jamais `nomPoste`, `verrouillage`, `derniereSauvegardeLe`) |
+| `src/securite/clesSynchro.ts` | `deriverClesCompte` (PBKDF2 600 000 → HKDF : clé de connexion + clé d'emballage), clé de données aléatoire, `emballerCleDonnees` / `deballerCleDonnees`, `genererCodeSecours` |
+| `src/securite/paquetSynchro.ts` | `chiffrerEnregistrement` / `dechiffrerEnregistrement` (JSON → gzip → AES-GCM, AAD `table/id`) et `chiffrerOctets` / `dechiffrerOctets` (morceaux de justificatifs) ; toute anomalie lève `ErreurDechiffrement` |
+| `src/donnees/synchro/client.ts` | Client HTTP de l'API (`clientApi()`, `creerClientApi`) : en-tête anti-CSRF, cookies de même origine, validation Zod des réponses, **délai de 30 s par requête, lecture du corps comprise** ; `ErreurReseau` (hors ligne, délai) et `ErreurApi` (code, statut, `reessayerDansMs`) |
+| `src/donnees/synchro/etat.ts` | État local (`synchro` : actif, génération, curseur, appareil, raccordement, dernière erreur, `compteCreeLe`, drapeau et identifiant de restauration), **clé de données brute** (`lireCleDonnees` importe et met en cache la clé AES-GCM), révisions serveur connues par enregistrement (`revisionsSynchro`) |
+| `src/donnees/synchro/serialisation.ts` | Identifiant et lecture locale d'un enregistrement à envoyer, validation (schémas Zod existants) et **application d'un enregistrement reçu directement dans Dexie** (jamais par les repositories : aucune entrée d'outbox, donc pas d'écho, ni d'audit supplémentaire), remplissage de l'outbox pour un envoi complet |
+| `src/donnees/synchro/conflits.ts` | `preparerDistant` (hors transaction : déchiffrement, validation, téléchargement du justificatif) et `integrerDistant` (dans la transaction du moteur : application directe ou résolution contre l'état local relu ; entrée d'audit `conflit_synchro` avec la version écartée) |
+| `src/donnees/synchro/moteur.ts` | `synchroniser()` : un cycle = **propagation d'une restauration en attente**, puis **pull** (page par page, curseur écrit dans la transaction qui applique la page), puis **push** (lots d'au plus 4 Mo et 500 changements, un changement par enregistrement relu dans Dexie, jusqu'à 3 tours si un conflit renvoie la version locale) |
+| `src/donnees/synchro/pieces.ts` | Justificatifs : chiffrement puis découpage en morceaux de 1 Mo, envoi ; téléchargement, recollage, déchiffrement |
+| `src/donnees/synchro/compte.ts` | Parcours du compte : `creerCompteSynchro`, `connecterAppareil`, `choisirRaccordement` (« Fusionner » / « Remplacer »), `deconnecterAppareil`, `changerMotDePasseSynchro`, `reinitialiserMotDePasse` (code de secours), `remettreCompteAZero` |
+| `src/donnees/synchro/restauration.ts`, `propagationRestauration.ts` | Restauration d'une sauvegarde sur un appareil synchronisé : `verifierPrealableRestauration` (cycle complet réussi avant toute modification), drapeau persisté `restaurationAPropager` + `restaurationId` posé dans la **transaction unique** de la restauration locale, propagation rejouable au cycle suivant |
+| `src/donnees/synchro/planificateur.ts` | Déclencheurs et exclusion : voir §13.4 |
+| `src/donnees/synchro/hooks.ts` | `useSynchro()` : statut observable (`desactivee`, `raccordement`, `en_cours`, `a_jour`, `en_attente`, `hors_ligne`, `reconnexion`, `erreur`) pour `IndicateurSynchro` (en-tête) et `SectionSynchronisation` (Paramètres) |
+
+L'état local `synchro` / `revisionsSynchro` n'est jamais sauvegardé ni synchronisé ; les instantanés et l'outbox sont propres à chaque appareil. Tables synchronisées : `operations`, `depots`, `piecesJointes`, `journees`, `importLots`, `profilsImport`, `audit` (ajout seul) et `parametres` (sous-ensemble).
+
+### 13.2 Protocole
+
+- **Réception** : `GET /api/synchro?depuis=<rev>&generation=<n>` → au plus 500 enregistrements `rev > depuis`, ordonnés par `rev`, avec `curseur` et `termine`. Un enregistrement dont la révision est déjà connue (écho d'un envoi de l'appareil) est sauté. Un enregistrement illisible ou invalide est **ignoré et compté** (`ignores`), le reste est appliqué ; si une modification locale de cet enregistrement attend, la version serveur n'est **jamais écrasée** : la modification reste en attente et l'état porte `donnee_distante_invalide` (l'interface invite à mettre l'application à jour).
+- **Envoi** : `POST /api/synchro` avec `{ generation, changements: [{ table, id, revBase, supprime, contenu }] }`, **un changement par enregistrement** (état actuel relu dans Dexie). Le serveur, sous **verrou consultatif** (les `rev` sont donc attribuées dans l'ordre et un pull ne saute jamais de révision), accepte si `revBase` est la `rev` courante (réponse `accepte` + nouvelle `rev`), sinon renvoie `conflit` avec la version serveur. Les entrées d'outbox envoyées (identifiant ≤ `idMax` relevé au début du push) sont supprimées ; une écriture faite pendant le cycle n'est jamais perdue.
+- **Audit** : jamais en conflit, jamais modifié ni supprimé par le serveur (un doublon est « accepté » sans réécriture), même lors d'une restauration.
+- **Génération** : numéro du compte, incrémenté par une restauration. Tout appel d'un appareil sur une génération périmée est refusé (`409 generation_perimee`) ; l'appareil passe en raccordement `generation` (choix Fusionner / Remplacer).
+- **Restauration** : `POST /api/synchro/restauration` `{ generation, restaurationId }` supprime les enregistrements non audit et les morceaux, incrémente la génération, mémorise `restaurationId` (rejouer la même restauration répond sans rien refaire). L'appareil renvoie ensuite toutes ses données et son audit.
+- **Justificatifs** : `PUT/GET /api/pieces/:id/:indice` (morceaux ≤ 1 Mo chiffrés) ; l'enregistrement `piecesJointes` porte les métadonnées et le nombre de morceaux ; un justificatif n'est jamais modifié, donc jamais retéléchargé s'il est déjà présent.
+- **Espace** : `GET /api/synchro/espace` → octets utilisés et quota (512 Mo) ; alerte affichée à 80 %.
+
+### 13.3 Raccordement d'un appareil
+
+- Le **premier appareil** (celui qui crée le compte) envoie tout (`remplirOutboxComplete`), puis l'outbox se vide normalement.
+- **Appareil suivant** : sans données locales, le téléchargement démarre ; avec des données, `raccordement: 'premier'` bloque tout cycle tant que l'utilisateur n'a pas choisi : **Fusionner** (union avec le compte ; refusé si l'appareil contient des données de démonstration) ou **Remplacer** (instantané « avant restauration » d'abord, tables métier vidées). Les **justificatifs ne sont jamais vidés** (les instantanés les excluent par conception).
+- **Reconnexion du même compte** (session expirée ou révoquée, même `creeLe`, clé présente) : simple nouvelle connexion, curseur, révisions et génération conservés. Un appareil **sans données** purge son outbox obsolète à la connexion (d'anciennes suppressions ne doivent pas effacer le compte).
+
+### 13.4 Déclencheurs et exclusion (`planificateur.ts`)
+
+- Démarrage ; retour au premier plan (`visibilitychange` visible, `focus`) ; retour en ligne (`online`) ; **3 s** après une écriture locale (`DELAI_ANTI_REBOND_MS`) ; **toutes les 5 min** tant que l'application est visible (`INTERVALLE_SYNCHRO_MS`) ; « Synchroniser maintenant ». Jamais d'interrogation toutes les minutes (veille de la base Neon).
+- **Un seul cycle à la fois entre onglets** : verrou Web Locks (`navigator.locks`, `ifAvailable`). Un déclencheur automatique arrivé pendant un cycle laisse **un seul cycle de rattrapage**. Pas de cycle hors ligne, ni tant qu'un raccordement est à choisir ; après une session expirée (`non_connecte`), seul « Synchroniser maintenant » réessaie.
+- Les erreurs s'affichent sans jamais interrompre la saisie : aucune écriture n'attend le réseau.
+
+### 13.5 Serveur
+
+| Module | Rôle |
+|---|---|
+| `netlify/functions/api.mts` | Point d'entrée Netlify, `config.path = '/api/*'` : `/api/sante` répond sans base ; sinon `DATABASE_URL` → pool Neon, migrations (`migrerUneFois`), `traiterRequete`, fermeture du pool |
+| `serveur/routeur.ts` | Table (méthode, motif) → gestionnaire ; **anti-CSRF** avant tout routage ; ré-émet le cookie quand la session a été prolongée ; toute erreur inattendue devient un `500` sans détail |
+| `serveur/http.ts` | `ErreurHttp`, réponses JSON (`no-store`), lecture de corps **bornée au fil de l'eau** (`413`), cookie `ct_session`, contrôle `X-Compta-Transfert` + `Origin` |
+| `serveur/compte.ts` | Compte unique, sessions, appareils, changement de mot de passe, réinitialisation et remise à zéro par code de secours ; les échecs sont écrits avant que l'erreur ne soit levée (sinon l'annulation de la transaction les perdrait) |
+| `serveur/sessions.ts`, `serveur/temporisation.ts` | Jeton de session haché, 90 jours glissants ; temporisation globale (`connexion`, `secours`) sous verrou consultatif, paliers de `src/securite/pin.ts` |
+| `serveur/synchro.ts` | pull, push, restauration, espace, morceaux de justificatifs ; `VERROU_PUSH` commun au push, à la restauration et aux dépôts de morceaux |
+| `serveur/crypto.ts` | Hachage PBKDF2-SHA-256 (WebCrypto, 100 000 itérations, sel de 16 octets), comparaison en temps constant, jeton aléatoire et son condensé |
+| `serveur/base.ts`, `serveur/migrations.ts` | Interface `Base` (`requete`, `transaction`, `fermer`), pilote Neon (`@neondatabase/serverless`) ; migrations versionnées (1 : compte, sessions, enregistrements, morceaux, tentatives ; 2 : `derniere_restauration`) sous verrou consultatif |
+| `serveur/test/basePglite.ts` | Pilote PGlite (Postgres en mémoire) pour les tests, le serveur local et les E2E |
+| `scripts/serveur-local.ts` | `traiterRequete` + PGlite derrière un petit serveur HTTP (avec ou sans les fichiers de `dist/`) |
+
+Routes : `GET /api/sante`, `GET|POST /api/compte`, `POST|DELETE /api/session`, `GET /api/appareils`, `DELETE /api/appareils/:id`, `POST /api/compte/mot-de-passe`, `POST /api/compte/secours`, `POST /api/compte/remise-a-zero`, `GET|POST /api/synchro`, `POST /api/synchro/restauration`, `GET /api/synchro/espace`, `PUT|GET /api/pieces/:id/:indice`.

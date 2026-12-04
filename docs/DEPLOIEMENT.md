@@ -1,6 +1,6 @@
 # Déploiement et installation
 
-Compta-Transfert est une application **100 % statique** : un dossier `dist/` (HTML, JS, CSS, icônes, service worker) à déposer sur n'importe quel hébergement de fichiers. Il n'y a ni serveur applicatif ni base de données côté serveur : les données restent sur chaque appareil.
+Compta-Transfert est une application **100 % statique** : un dossier `dist/` (HTML, JS, CSS, icônes, service worker) à déposer sur n'importe quel hébergement de fichiers. Sans synchronisation, il n'y a ni serveur applicatif ni base de données côté serveur : les données restent sur chaque appareil. La **synchronisation multi-appareils** (facultative) ajoute une fonction Netlify et une base Neon : voir §8 (elle n'est prévue que pour Netlify ; les autres hébergements du §3 et du §4 servent l'application seule).
 
 ## 1. Construire
 
@@ -141,3 +141,95 @@ Ouvrir l'adresse HTTPS une première fois **en ligne**. Le message « Applicatio
 3. Paramètres › Stockage : vérifier que le stockage persistant est accordé.
 4. Paramètres › Sauvegarde : exporter une première sauvegarde (ZIP, chiffrée si elle quitte la boutique) et la copier sur un autre support. Le tableau de bord rappelle de recommencer selon le délai choisi (7 jours par défaut).
 5. Changer d'appareil : exporter sur l'ancien, installer sur le nouveau, Paramètres › Sauvegarde › « Restaurer une sauvegarde ». Le code PIN n'est pas transféré : le redéfinir sur le nouvel appareil.
+
+## 8. Synchronisation multi-appareils : Netlify + Neon
+
+Cette section met en ligne l'API de synchronisation (une seule fonction Netlify, `/api/*`, sur la **même origine** que l'application : la CSP `connect-src 'self'` reste inchangée) et la base Neon qu'elle utilise. Principe, clés et limites : [`SECURITE.md`](SECURITE.md) §7 ; conception : [`superpowers/specs/2026-12-02-synchro-neon-design.md`](superpowers/specs/2026-12-02-synchro-neon-design.md). Le serveur ne reçoit que des paquets chiffrés : il ne peut lire aucune donnée.
+
+### 8.1 Prérequis
+
+- Un compte **Netlify** et un compte **Neon**, tous deux en offre gratuite suffisante pour un seul utilisateur.
+- Node.js 22 et la CLI Netlify (`npm install -g netlify-cli`, ou `npx netlify`) pour un déploiement depuis un poste ; ou un site relié au dépôt Git.
+- Un code d'inscription (`SYNCHRO_CODE_INSCRIPTION`) : une chaîne aléatoire d'au moins 20 caractères que vous générez vous-même, par exemple `openssl rand -base64 24`. Il ne sert qu'à créer le compte, une seule fois.
+
+### 8.2 Base Neon
+
+1. Créer un projet Neon, région **`aws-eu-central-1` (Francfort)** : la plus proche de l'Europe, et celle visée par la conception.
+2. Copier la **chaîne de connexion** (« connection string », `postgresql://…`) du projet. Elle contient un mot de passe : elle ne se colle que dans les variables d'environnement Netlify (§8.3), **jamais** dans le dépôt, un fichier suivi par Git, un ticket ou une conversation.
+3. Rien d'autre à faire : le schéma est **créé et migré automatiquement** par la fonction à son premier appel (migrations 1 et 2, versionnées, sous verrou consultatif ; table `schema_migrations`). Aucune étape manuelle de migration.
+
+L'offre gratuite de Neon met la base en veille après quelques minutes d'inactivité : la première requête après une pause est un peu plus lente. C'est la raison pour laquelle l'application n'interroge jamais le serveur toutes les minutes (voir [`ARCHITECTURE.md`](ARCHITECTURE.md) §13).
+
+### 8.3 Site Netlify et variables d'environnement
+
+1. Créer le site (§2) ; `netlify.toml` à la racine du dépôt fournit déjà la configuration :
+
+   ```toml
+   [build]
+     command = "npm run build"
+     publish = "dist"
+   [build.environment]
+     NODE_VERSION = "22"
+   [functions]
+     directory = "netlify/functions"
+     node_bundler = "esbuild"
+   ```
+
+2. Ajouter **deux variables d'environnement** (Netlify › Site configuration › Environment variables, ou `netlify env:set`), marquées **secrètes** et disponibles pour les **fonctions** (« Functions » et « Runtime ») :
+
+   | Variable | Contenu |
+   |---|---|
+   | `DATABASE_URL` | Chaîne de connexion Neon (§8.2) |
+   | `SYNCHRO_CODE_INSCRIPTION` | Code d'inscription choisi (§8.1) |
+
+   Sans `DATABASE_URL`, la fonction répond `503` (« Base de données non configurée ») ; sans `SYNCHRO_CODE_INSCRIPTION`, aucune création de compte n'est possible (toujours refusée), ce qui est volontairement le comportement sûr par défaut.
+3. La fonction `netlify/functions/api.mts` est servie sur `/api/*` (`export const config = { path: '/api/*' }`). Le service worker exclut déjà `/api/` du repli de navigation.
+4. Région des fonctions : à régler dans Netlify (Site configuration › Functions › Region) sur une région d'Europe si l'offre le permet. Sinon la latence est un peu plus élevée, sans conséquence pour la confidentialité (données chiffrées).
+
+### 8.4 Déployer
+
+Avant de déployer : `npm run verifier` (il compile aussi la fonction avec `npm run verifier:serveur`, qui échoue si le bundle de la fonction ne se construit pas, par exemple après un import que le bundler Netlify ne sait pas résoudre, comme l'alias `@/` interdit dans `serveur/` par ESLint). Puis, depuis un poste connecté à Netlify :
+
+```bash
+npx netlify login        # une fois
+npx netlify link         # une fois : relier le dossier au site
+npx netlify deploy --build --prod
+```
+
+Ou relier le dépôt Git au site : chaque fusion sur la branche de production redéploie. L'adresse du site n'est pas à changer ensuite : la base IndexedDB de chaque appareil est liée à l'origine (voir §5).
+
+### 8.5 Vérifications après déploiement
+
+Remplacer `https://MON-SITE.netlify.app` par l'adresse réelle (aucun identifiant dans l'URL) :
+
+```bash
+# 1. La fonction répond (sans toucher la base) : {"ok":true}
+curl -s https://MON-SITE.netlify.app/api/sante
+# 2. La base est joignable et migrée : {"existe":false} avant la création du compte
+curl -s https://MON-SITE.netlify.app/api/compte
+# 3. Les en-têtes de l'application sont intacts
+curl -sI https://MON-SITE.netlify.app/ | grep -iE "content-security|x-frame|nosniff|cache-control"
+```
+
+- **Routage `/api/*` et règle `_redirects` (à vérifier à chaque nouveau site)** : `public/_redirects` contient `/* /index.html 200`. Les fonctions Netlify configurées par `path` ont normalement priorité sur cette réécriture, mais cela n'a pas pu être vérifié hors d'un vrai déploiement. Si `curl …/api/sante` renvoie le HTML de l'application (page `<!doctype html>`) au lieu de `{"ok":true}`, la règle masque l'API : ajouter **avant** la règle générale, dans `public/_redirects`, `/api/*  /.netlify/functions/api  200`, puis redéployer.
+- `/api/compte` renvoyant `503` : `DATABASE_URL` manquante ou mal copiée ; `500` : consulter les journaux de la fonction (Netlify › Logs › Functions : ils ne contiennent jamais de secret ni de donnée).
+- Dans le navigateur : créer le compte (Paramètres › Synchronisation) avec le code d'inscription, noter le code de secours, puis connecter un second navigateur ou appareil et vérifier qu'une opération saisie sur l'un apparaît sur l'autre.
+- Une fois le compte créé, `/api/compte` répond `{"existe":true,…}` et toute nouvelle création est refusée : le code d'inscription ne sert plus (le retirer des variables est possible ; il faudra en définir un de nouveau pour recréer le compte après une remise à zéro).
+
+### 8.6 Exploitation
+
+- **Sauvegardes** : la copie en ligne n'est pas une sauvegarde. Continuer d'exporter des sauvegardes chiffrées (README, §5 de l'utilisation).
+- **Espace** : Paramètres › Synchronisation affiche l'espace utilisé sur 512 Mo, avec une alerte à 80 %. Les offres gratuites visent des scans d'environ 50 Ko (une vingtaine par mois).
+- **Quotas gratuits** : les temps de calcul Neon et le nombre d'appels de fonctions de Netlify sont limités ; l'application évite l'interrogation permanente (5 minutes tant qu'elle est visible, rien quand elle est fermée).
+- **Mise à jour de l'application** : si un appareil affiche « Mettez à jour l'application » (une donnée écrite par une version plus récente n'est pas lisible), recharger la page sur cet appareil et accepter « Nouvelle version disponible ».
+
+### 8.7 Développement local
+
+```bash
+npm run dev:api       # API locale sur http://localhost:8788 (base PGlite en mémoire, perdue à l'arrêt)
+npm run dev           # dans un autre terminal : Vite proxifie /api vers le port 8788
+npm run serveur-local # dist/ + API sur un seul port (après npm run build), pour tester le site construit
+npm run e2e:synchro   # E2E de synchronisation : deux contextes de navigateur, serveur local sur le port 4174
+```
+
+Le code d'inscription du serveur local est `SYNCHRO_CODE_INSCRIPTION` si la variable est définie dans l'environnement, sinon `code-local` ; `npm run e2e:synchro` utilise un code fixe de test. Aucune de ces commandes ne touche Netlify ni Neon, et aucun secret n'est nécessaire. Le serveur local appelle le **même routeur** (`serveur/routeur.ts`) que la fonction Netlify : seul le pilote de base diffère (PGlite au lieu de Neon).
