@@ -321,8 +321,9 @@ function ContenuRaccordement({ onFermer }: { onFermer: () => void }) {
     action.executer(async () => {
       setErreur(null);
       try {
+        // La synchronisation suit en arrière-plan : sa progression s'affiche dans la section.
         await choisirRaccordement(choix);
-        toast.succes(choix === 'fusionner' ? 'Appareil fusionné avec le compte' : 'Données du compte appliquées');
+        toast.succes(choix === 'fusionner' ? 'Fusion avec le compte en cours' : 'Réception des données du compte en cours');
         onFermer();
       } catch (cause) {
         setErreur(messageErreurSynchro(cause));

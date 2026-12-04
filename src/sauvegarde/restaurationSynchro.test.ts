@@ -48,12 +48,12 @@ async function preparer() {
   await sur('A');
   await creerOperation(saisie(1000));
   await creerOperation(saisie(2000));
-  await creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: MDP, nomAppareil: 'A', ...OPT });
+  await (await creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: MDP, nomAppareil: 'A', ...OPT })).synchro;
   const { blob } = await genererFichierSauvegarde({ format: 'json' });
   const lu = await lireFichierSauvegarde(new File([blob], 'sauvegarde.json'));
   if (lu.chiffre) throw new Error('fichier chiffré inattendu');
   await sur('B');
-  await connecterAppareil({ motDePasse: MDP, nomAppareil: 'B', ...OPT });
+  await (await connecterAppareil({ motDePasse: MDP, nomAppareil: 'B', ...OPT })).synchro;
   expect(await montants()).toEqual([1000, 2000]);
   await sur('A');
   return lu.sauvegarde;
@@ -76,7 +76,7 @@ describe('restauration sur un appareil synchronisé', () => {
     await sur('B');
     expect(await montants()).toEqual([1000, 2000, 3000]);
     await expect(synchroniser()).rejects.toMatchObject({ name: 'ErreurGenerationPerimee' });
-    await choisirRaccordement('remplacer');
+    await (await choisirRaccordement('remplacer')).synchro;
     expect(await montants()).toEqual([1000, 2000]);
     expect((await lireEtatSynchro()).generation).toBe(2);
   });
@@ -94,7 +94,7 @@ describe('restauration sur un appareil synchronisé', () => {
 
     await sur('B');
     await expect(synchroniser()).rejects.toMatchObject({ name: 'ErreurGenerationPerimee' });
-    await choisirRaccordement('fusionner');
+    await (await choisirRaccordement('fusionner')).synchro;
     expect(await montants()).toEqual([1000, 2000, 4000]);
     await sur('A');
     await synchroniser();
@@ -156,7 +156,7 @@ describe('restauration sur un appareil synchronisé', () => {
     expect(await db.outbox.count()).toBe(0);
     await sur('B');
     await expect(synchroniser()).rejects.toMatchObject({ name: 'ErreurGenerationPerimee' });
-    await choisirRaccordement('remplacer');
+    await (await choisirRaccordement('remplacer')).synchro;
     expect(await montants()).toEqual([1000, 2000]);
   });
 
@@ -178,7 +178,7 @@ describe('restauration sur un appareil synchronisé', () => {
     await sur('B');
     await expect(synchroniser()).rejects.toMatchObject({ name: 'ErreurGenerationPerimee' });
     expect((await lireEtatSynchro()).raccordement).toBe('generation');
-    await choisirRaccordement('remplacer');
+    await (await choisirRaccordement('remplacer')).synchro;
     await synchroniser();
     expect(await montants()).toEqual([1000, 2000]);
   });
@@ -217,7 +217,7 @@ describe('restauration sur un appareil synchronisé', () => {
     expect(await montants()).toEqual([1000, 2000]);
     await sur('B');
     await expect(synchroniser()).rejects.toMatchObject({ name: 'ErreurGenerationPerimee' });
-    await choisirRaccordement('remplacer');
+    await (await choisirRaccordement('remplacer')).synchro;
     expect(await montants()).toEqual([1000, 2000]);
   });
 
@@ -237,7 +237,7 @@ describe('restauration sur un appareil synchronisé', () => {
     await expect(synchroniser()).rejects.toMatchObject({ name: 'ErreurGenerationPerimee' });
     expect(await lireEtatSynchro()).toMatchObject({ raccordement: 'generation', derniereErreur: 'restauration_concurrente', restaurationAPropager: true });
     const instantanes = await db.instantanes.count();
-    await choisirRaccordement('remplacer');
+    await (await choisirRaccordement('remplacer')).synchro;
     expect(await db.instantanes.count()).toBe(instantanes + 1);
     expect(await lireEtatSynchro()).toMatchObject({ raccordement: 'fait', restaurationAPropager: false, generation: 2 });
   });
@@ -253,7 +253,7 @@ describe('restauration sur un appareil synchronisé', () => {
     expect(await db.outbox.count()).toBe(0);
     await sur('B');
     await expect(synchroniser()).rejects.toMatchObject({ name: 'ErreurGenerationPerimee' });
-    await choisirRaccordement('remplacer');
+    await (await choisirRaccordement('remplacer')).synchro;
     expect(await montants()).toEqual([1000, 2000]);
   });
 

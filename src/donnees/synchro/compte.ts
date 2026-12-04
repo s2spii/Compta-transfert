@@ -7,7 +7,11 @@
  * - tout mot de passe est normalisé en NFC avant dérivation (même saisie sur tous les claviers) ;
  * - le nombre d'itérations lu sur le serveur est refusé en dessous de `ITERATIONS_MIN_SERVEUR`,
  *   avant toute dérivation (un serveur falsifié ne doit pas faire dériver une clé faible) ;
- * - chaque événement est tracé dans l'audit, sans mot de passe, clé ni code de secours.
+ * - chaque événement est tracé dans l'audit, sans mot de passe, clé ni code de secours ;
+ * - la synchronisation qui suit un parcours passe par le planificateur
+ *   (`demanderSynchroApresCompte`) : le parcours rend la main sans l'attendre (la progression
+ *   s'affiche dans Paramètres) et renvoie sa promesse (`synchro`, qui ne rejette jamais) pour qui
+ *   veut l'attendre (tests).
  *
  * Itérations injectables (tests) : chaque fonction accepte `{ iterations?, iterationsMin? }`.
  * `iterations` règle la dérivation des nouvelles clés (défaut `ITERATIONS_SYNCHRO`) ; `iterationsMin`
@@ -36,7 +40,7 @@ import { ErreurMetier, ErreurValidation } from '../erreurs';
 import { lireParametres } from '../parametres';
 import { clientApi, ErreurApi, ErreurReseau } from './client';
 import { enregistrerCleDonnees, lireCleDonneesBrute, lireEtatSynchro, modifierEtatSynchro, oublierSynchroLocale } from './etat';
-import { synchroniser } from './moteur';
+import { demanderSynchroApresCompte } from './planificateur';
 import { remplirOutboxAudit, remplirOutboxComplete } from './serialisation';
 
 /** Plancher d'itérations PBKDF2 accepté pour un compte (spec : ≥ 310 000). */
@@ -72,28 +76,10 @@ async function tracer(resume: string, apres?: unknown): Promise<void> {
   await journaliser({ action: 'synchronisation', entite: 'synchronisation', resume, ...(apres !== undefined ? { apres } : {}) });
 }
 
-/** Synchro de raccordement : une panne réseau est reprise par le planificateur, toute autre erreur remonte. */
-async function synchroniserSiReseau(): Promise<void> {
-  try {
-    await synchroniser();
-  } catch (e) {
-    if (!(e instanceof ErreurReseau)) throw e;
-  }
-}
+const messageErreur = (e: unknown) => (e instanceof Error ? e.message : 'Erreur de synchronisation.');
 
-/**
- * Première synchro d'un compte créé ou d'un appareil connecté : le compte existe déjà côté serveur
- * (et le code de secours ne s'affiche qu'une fois), donc aucune erreur ne doit faire échouer le
- * parcours. Elle est notée dans l'état local, comme le fait le planificateur.
- */
-async function synchroniserInitiale(): Promise<void> {
-  try {
-    await synchroniser();
-  } catch (e) {
-    if (e instanceof ErreurReseau) return;
-    await modifierEtatSynchro({ derniereErreur: e instanceof Error ? e.message : 'Erreur de synchronisation.' });
-  }
-}
+/** Promesse de synchronisation d'un parcours qui n'en lance pas. */
+const AUCUNE_SYNCHRO: Promise<void> = Promise.resolve();
 
 /** Dérive les clés d'un compte existant à partir de ce que dit le serveur (sel, itérations). */
 async function clesDuServeur(motDePasse: string, options: OptionsCompte): Promise<{ cles: ClesCompte; sel: string; iterations: number; creeLe: string | null }> {
@@ -118,10 +104,23 @@ async function nouvellesCles(motDePasse: string, options: OptionsCompte) {
   return { cles: await deriverClesCompte(normaliser(motDePasse), sel, iterations), sel: versBase64(sel), iterations };
 }
 
-/** Repart de zéro côté local : curseur 0 et aucune révision (la génération et le curseur du serveur ont pu changer). */
-async function reinitialiserSuivi(modifs: { generation: number; appareilId: string; raccordement: 'fait' | 'premier'; compteCreeLe: string | null }): Promise<void> {
-  await db.revisionsSynchro.clear();
-  await modifierEtatSynchro({ actif: true, curseur: 0, derniereErreur: null, ignores: 0, derniereSynchroLe: null, restaurationAPropager: false, restaurationId: null, ...modifs });
+/**
+ * Active la synchronisation en repartant de zéro côté local (curseur 0, aucune révision : la
+ * génération et le curseur du serveur ont pu changer), clé de données comprise. Une seule
+ * transaction : `preparer` (purge d'outbox) y passe AVANT que l'activation soit visible, donc avant
+ * qu'un cycle puisse démarrer, et un échec n'active rien.
+ */
+async function activerSuivi(
+  cle: Uint8Array<ArrayBuffer>,
+  modifs: { generation: number; appareilId: string; raccordement: 'fait' | 'premier'; compteCreeLe: string | null; derniereErreur?: string | null },
+  preparer?: () => Promise<unknown>,
+): Promise<void> {
+  await db.transaction('rw', [db.synchro, db.revisionsSynchro, db.outbox], async () => {
+    await preparer?.();
+    await enregistrerCleDonnees(cle);
+    await db.revisionsSynchro.clear();
+    await modifierEtatSynchro({ actif: true, curseur: 0, derniereErreur: null, ignores: 0, derniereSynchroLe: null, restaurationAPropager: false, restaurationId: null, ...modifs });
+  });
 }
 
 export async function aDesDonneesMetier(): Promise<boolean> {
@@ -136,9 +135,18 @@ export async function contientDemo(): Promise<boolean> {
   return false;
 }
 
+/**
+ * Crée le compte et rend le code de secours dès que le serveur a le compte et que l'état local est
+ * enregistré : la première synchronisation (envoi complet) est confiée au planificateur.
+ *
+ * Une fois le compte créé côté serveur, plus rien ne fait échouer le parcours : le code de secours,
+ * affiché une seule fois, doit parvenir à l'interface. Une erreur locale est notée dans l'état
+ * (`derniereErreur`). Si l'outbox n'a pas pu être remplie pour l'envoi complet, l'appareil demande
+ * le raccordement (« Fusionner » la remplit à nouveau) plutôt que de passer pour synchronisé.
+ */
 export async function creerCompteSynchro(
   p: { codeInscription: string; motDePasse: string; nomAppareil: string } & OptionsCompte,
-): Promise<{ codeSecours: string }> {
+): Promise<{ codeSecours: string; synchro: Promise<void> }> {
   exigerLongueur(normaliser(p.motDePasse));
   const { cles, sel, iterations } = await nouvellesCles(p.motDePasse, p);
   const brute = genererCleDonnees();
@@ -152,16 +160,39 @@ export async function creerCompteSynchro(
     codeSecours,
     nomAppareil: nomAppareilValide(p.nomAppareil),
   });
-  const { creeLe } = await clientApi().etatCompte().catch(() => ({ creeLe: undefined }));
-  await enregistrerCleDonnees(brute);
-  await reinitialiserSuivi({ generation: rep.generation, appareilId: rep.appareilId, raccordement: 'fait', compteCreeLe: creeLe ?? null });
-  await tracer('Compte de synchronisation créé.');
-  await remplirOutboxComplete();
-  await synchroniserInitiale();
-  return { codeSecours };
+  let synchro = AUCUNE_SYNCHRO;
+  try {
+    const { creeLe } = await clientApi().etatCompte().catch(() => ({ creeLe: undefined }));
+    // Envoi complet préparé avant l'activation : le premier cycle trouve l'outbox remplie.
+    let erreurOutbox: unknown = null;
+    try {
+      await remplirOutboxComplete();
+    } catch (e) {
+      erreurOutbox = e;
+    }
+    await activerSuivi(brute, {
+      generation: rep.generation,
+      appareilId: rep.appareilId,
+      raccordement: erreurOutbox === null ? 'fait' : 'premier',
+      compteCreeLe: creeLe ?? null,
+      derniereErreur: erreurOutbox === null ? null : messageErreur(erreurOutbox),
+    });
+    await tracer('Compte de synchronisation créé.');
+    if (erreurOutbox === null) synchro = demanderSynchroApresCompte();
+  } catch (e) {
+    await modifierEtatSynchro({ derniereErreur: messageErreur(e) }).catch(() => undefined);
+  }
+  return { codeSecours, synchro };
 }
 
-export async function connecterAppareil(p: { motDePasse: string; nomAppareil: string } & OptionsCompte): Promise<{ raccordementRequis: boolean }> {
+/**
+ * Connecte l'appareil. Rend la main dès que l'état local est enregistré : la première réception est
+ * confiée au planificateur (progression dans Paramètres). Avec des données locales, le raccordement
+ * reste à choisir et aucune synchronisation n'est lancée.
+ */
+export async function connecterAppareil(
+  p: { motDePasse: string; nomAppareil: string } & OptionsCompte,
+): Promise<{ raccordementRequis: boolean; synchro: Promise<void> }> {
   const { cles, creeLe } = await clesDuServeur(p.motDePasse, p);
   const rep = await clientApi().connexion({ cleConnexion: cles.cleConnexion, nomAppareil: nomAppareilValide(p.nomAppareil) });
   const brute = await deballerCleDonnees(rep.cleDonneesEmballee, cles.cleEmballage);
@@ -173,19 +204,17 @@ export async function connecterAppareil(p: { motDePasse: string; nomAppareil: st
   if (etatLocal.actif && cleLocale !== null && creeLe !== null && etatLocal.compteCreeLe === creeLe) {
     await modifierEtatSynchro({ appareilId: rep.appareilId, derniereErreur: null });
     await tracer('Appareil reconnecté au compte de synchronisation.');
-    await synchroniserInitiale();
-    return { raccordementRequis: false };
+    return { raccordementRequis: false, synchro: demanderSynchroApresCompte() };
   }
   const raccordementRequis = await aDesDonneesMetier();
-  await enregistrerCleDonnees(brute);
-  await reinitialiserSuivi({ generation: rep.generation, appareilId: rep.appareilId, raccordement: raccordementRequis ? 'premier' : 'fait', compteCreeLe: creeLe });
-  await tracer('Appareil connecté au compte de synchronisation.');
-  if (!raccordementRequis) {
+  await activerSuivi(
+    brute,
+    { generation: rep.generation, appareilId: rep.appareilId, raccordement: raccordementRequis ? 'premier' : 'fait', compteCreeLe: creeLe },
     // Appareil sans données : d'anciennes suppressions en attente ne doivent pas effacer le compte.
-    await db.outbox.filter((o) => o.entite !== 'audit').delete();
-    await synchroniserInitiale();
-  }
-  return { raccordementRequis };
+    raccordementRequis ? undefined : () => db.outbox.filter((o) => o.entite !== 'audit').delete(),
+  );
+  await tracer('Appareil connecté au compte de synchronisation.');
+  return { raccordementRequis, synchro: raccordementRequis ? AUCUNE_SYNCHRO : demanderSynchroApresCompte() };
 }
 
 /**
@@ -195,7 +224,8 @@ export async function connecterAppareil(p: { motDePasse: string; nomAppareil: st
 const TABLES_VIDEES = TABLES_METIER_SYNCHRO.filter((t) => t !== 'piecesJointes');
 const TABLES_DEXIE_VIDEES = () => TABLES_VIDEES.map((t) => db.table(t));
 
-export async function choisirRaccordement(choix: 'fusionner' | 'remplacer'): Promise<void> {
+/** Applique le choix de raccordement puis confie la synchronisation au planificateur (sans l'attendre). */
+export async function choisirRaccordement(choix: 'fusionner' | 'remplacer'): Promise<{ synchro: Promise<void> }> {
   const etat = await lireEtatSynchro();
   if (etat.raccordement === 'fait') {
     throw new ErreurMetier('etat_invalide', "Aucun raccordement n'est en attente pour cet appareil.");
@@ -239,7 +269,7 @@ export async function choisirRaccordement(choix: 'fusionner' | 'remplacer'): Pro
 
   await modifierEtatSynchro({ raccordement: 'fait', restaurationAPropager: false, restaurationId: null });
   await tracer(`Raccordement de l'appareil : ${libelle}.`, { choix });
-  await synchroniserSiReseau();
+  return { synchro: demanderSynchroApresCompte() };
 }
 
 export async function deconnecterAppareil(): Promise<void> {
@@ -269,7 +299,7 @@ export async function changerMotDePasseSynchro(ancien: string, nouveau: string, 
   await tracer('Mot de passe de synchronisation changé.');
 }
 
-export async function reinitialiserMotDePasse(codeSecours: string, nouveau: string, options: OptionsCompte = {}): Promise<void> {
+export async function reinitialiserMotDePasse(codeSecours: string, nouveau: string, options: OptionsCompte = {}): Promise<{ synchro: Promise<void> }> {
   exigerLongueur(normaliser(nouveau));
   const brute = await lireCleDonneesBrute();
   if (!brute) throw new ErreurMetier('etat_invalide', 'Aucun appareil connecté : utilisez la remise à zéro du compte.');
@@ -291,10 +321,12 @@ export async function reinitialiserMotDePasse(codeSecours: string, nouveau: stri
     cleDonneesEmballee: await emballerCleDonnees(brute, neuves.cles.cleEmballage),
     nomAppareil: nom,
   });
-  // Le serveur a révoqué toutes les sessions : celle-ci est la nouvelle. La génération locale reste
-  // inchangée : si une restauration a eu lieu ailleurs, le moteur le détectera (spec §6.8).
-  await modifierEtatSynchro({ appareilId: rep.appareilId });
+  // Le serveur a révoqué toutes les sessions : celle-ci est la nouvelle (une session expirée n'est
+  // donc plus à signaler). La génération locale reste inchangée : si une restauration a eu lieu
+  // ailleurs, le moteur le détectera (spec §6.8).
+  await modifierEtatSynchro({ appareilId: rep.appareilId, ...(etat.derniereErreur === 'non_connecte' ? { derniereErreur: null } : {}) });
   await tracer('Mot de passe de synchronisation réinitialisé avec le code de secours.');
+  return { synchro: demanderSynchroApresCompte() };
 }
 
 export async function remettreCompteAZero(codeSecours: string): Promise<void> {

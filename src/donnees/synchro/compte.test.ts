@@ -1,6 +1,6 @@
 // @vitest-environment node
 /** Parcours du compte : création, connexion, raccordement, mot de passe, secours (deux appareils simulés). */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SaisieOperation } from '@/domaine/schemas';
 import { LONGUEUR_MIN_MOT_DE_PASSE_SYNCHRO } from '@/domaine/synchro';
 import { creerAppareils } from '@/test/appareils';
@@ -23,6 +23,7 @@ import {
 } from './compte';
 import { lireCleDonneesBrute, lireEtatSynchro, modifierEtatSynchro, oublierSynchroLocale } from './etat';
 import { synchroniser } from './moteur';
+import { abonnerExecution, type ExecutionSynchro } from './planificateur';
 
 const OPT = { iterations: 1000, iterationsMin: 1000 };
 const MDP = 'mot de passe de test';
@@ -59,23 +60,127 @@ const saisie = (partiel: Partial<SaisieOperation> = {}): SaisieOperation => ({
 
 const montants = async () => (await db.operations.toArray()).map((o) => o.montantCentimes).sort((x, y) => x - y);
 
+/** Crée le compte sur A et attend la fin de la première synchronisation (lancée par le planificateur). */
 async function creerSurA(): Promise<string> {
   await sur('A');
-  const { codeSecours } = await creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: MDP, nomAppareil: 'A', ...OPT });
+  const { codeSecours, synchro } = await creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: MDP, nomAppareil: 'A', ...OPT });
+  await synchro;
   return codeSecours;
 }
+
+/** Connecte l'appareil courant et attend la fin de la première synchronisation. */
+async function connecter(motDePasse: string, nomAppareil: string): Promise<{ raccordementRequis: boolean }> {
+  const { raccordementRequis, synchro } = await connecterAppareil({ motDePasse, nomAppareil, ...OPT });
+  await synchro;
+  return { raccordementRequis };
+}
+
+async function raccorder(choix: 'fusionner' | 'remplacer'): Promise<void> {
+  await (await choisirRaccordement(choix)).synchro;
+}
+
+/** Client dont le pull attend `liberer()` : observe un parcours avant la fin de sa synchronisation. */
+function pullBloque(client: ClientApi): { client: ClientApi; liberer: () => void } {
+  let liberer!: () => void;
+  const bloque = new Promise<void>((r) => (liberer = r));
+  return {
+    client: {
+      ...client,
+      pull: async (...a) => {
+        await bloque;
+        return client.pull(...a);
+      },
+    },
+    liberer,
+  };
+}
+
+const CODE_SECOURS = /^([0-9A-Z]{5}-){4}[0-9A-Z]{5}$/;
 
 describe('parcours du compte', () => {
   it('crée le compte, renvoie un code de secours et laisse B se connecter', async () => {
     await sur('A');
     await creerOperation(saisie({ montantCentimes: 1000 }));
-    const { codeSecours } = await creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: MDP, nomAppareil: 'A', ...OPT });
-    expect(codeSecours).toMatch(/^([0-9A-Z]{5}-){4}[0-9A-Z]{5}$/);
+    const { codeSecours, synchro } = await creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: MDP, nomAppareil: 'A', ...OPT });
+    await synchro;
+    expect(codeSecours).toMatch(CODE_SECOURS);
     const etat = await lireEtatSynchro();
     expect(etat).toMatchObject({ actif: true, raccordement: 'fait', generation: 1 });
 
     await sur('B');
-    expect(await connecterAppareil({ motDePasse: MDP, nomAppareil: 'B', ...OPT })).toEqual({ raccordementRequis: false });
+    expect(await connecter(MDP, 'B')).toEqual({ raccordementRequis: false });
+    expect(await montants()).toEqual([1000]);
+  });
+
+  it('le code de secours est rendu dès que le compte existe, sans attendre la première synchronisation', async () => {
+    await sur('A');
+    await creerOperation(saisie({ montantCentimes: 1000 }));
+    const { client, liberer } = pullBloque(clients.A!);
+    definirClientApi(client);
+    const { codeSecours, synchro } = await creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: MDP, nomAppareil: 'A', ...OPT });
+    try {
+      expect(codeSecours).toMatch(CODE_SECOURS);
+      // Compte actif et outbox remplie avant même la première réception : l'entrée de la saisie plus celle de l'envoi complet.
+      expect(await lireEtatSynchro()).toMatchObject({ actif: true, raccordement: 'fait' });
+      expect(await db.outbox.filter((o) => o.entite === 'operation').count()).toBe(2);
+      let finie = false;
+      void synchro.then(() => (finie = true));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(finie).toBe(false);
+    } finally {
+      liberer();
+      await synchro;
+    }
+    expect(await db.outbox.count()).toBe(0);
+  });
+
+  it('une panne locale après la création du compte en ligne ne fait jamais perdre le code de secours', async () => {
+    await sur('A');
+    await creerOperation(saisie());
+    const panne = vi.spyOn(db.synchro, 'put').mockRejectedValue(new Error('disque plein'));
+    const { codeSecours, synchro } = await creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: MDP, nomAppareil: 'A', ...OPT });
+    panne.mockRestore();
+    await synchro;
+    expect(codeSecours).toMatch(CODE_SECOURS);
+  });
+
+  it('outbox impossible à remplir après la création : code rendu, erreur notée, « Fusionner » à choisir pour tout renvoyer', async () => {
+    await sur('A');
+    await creerOperation(saisie({ montantCentimes: 1000 }));
+    const panne = vi.spyOn(db.outbox, 'bulkAdd').mockRejectedValueOnce(new Error('quota'));
+    const { codeSecours, synchro } = await creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: MDP, nomAppareil: 'A', ...OPT });
+    panne.mockRestore();
+    await synchro;
+    expect(codeSecours).toMatch(CODE_SECOURS);
+    expect(await lireEtatSynchro()).toMatchObject({ actif: true, raccordement: 'premier', derniereErreur: 'quota' });
+    await raccorder('fusionner');
+    await sur('B');
+    await connecter(MDP, 'B');
+    expect(await montants()).toEqual([1000]);
+  });
+
+  it('connexion : la main est rendue aussitôt, la première réception passe par le planificateur (progression publiée)', async () => {
+    await sur('A');
+    await creerOperation(saisie({ montantCentimes: 1000 }));
+    await creerSurA2();
+    await sur('B');
+    const evenements: ExecutionSynchro[] = [];
+    const desabonner = abonnerExecution((e) => evenements.push({ ...e }));
+    const { client, liberer } = pullBloque(clients.B!);
+    definirClientApi(client);
+    const { raccordementRequis, synchro } = await connecterAppareil({ motDePasse: MDP, nomAppareil: 'B', ...OPT });
+    try {
+      expect(raccordementRequis).toBe(false);
+      // Le cycle du planificateur est en cours (réception bloquée) alors que la connexion a rendu la main.
+      await vi.waitFor(() => expect(evenements.at(-1)?.enCours).toBe(true));
+      expect(await montants()).toEqual([]);
+    } finally {
+      liberer();
+      await synchro;
+      desabonner();
+    }
+    expect(evenements.some((e) => e.enCours && e.recus > 0)).toBe(true);
+    expect(evenements.at(-1)).toMatchObject({ enCours: false, erreur: null });
     expect(await montants()).toEqual([1000]);
   });
 
@@ -95,7 +200,7 @@ describe('parcours du compte', () => {
       ErreurValidation,
     );
     expect('court'.length).toBeLessThan(LONGUEUR_MIN_MOT_DE_PASSE_SYNCHRO);
-    await creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: MDP, nomAppareil: 'A', ...OPT });
+    await creerSurA2();
     await sur('B');
     // Plancher par défaut (310 000) : le compte de test, à 1000 itérations, est refusé avant toute dérivation.
     await expect(connecterAppareil({ motDePasse: MDP, nomAppareil: 'B' })).rejects.toBeInstanceOf(ErreurMetier);
@@ -116,10 +221,15 @@ describe('parcours du compte', () => {
     await creerSurA2();
     await sur('B');
     await creerOperation(saisie({ montantCentimes: 2000 }));
-    expect(await connecterAppareil({ motDePasse: MDP, nomAppareil: 'B', ...OPT })).toEqual({ raccordementRequis: true });
+    expect(await connecter(MDP, 'B')).toEqual({ raccordementRequis: true });
     expect((await lireEtatSynchro()).raccordement).toBe('premier');
     await expect(synchroniser()).rejects.toMatchObject({ name: 'ErreurRaccordementRequis' });
-    await choisirRaccordement('fusionner');
+    const evenements: ExecutionSynchro[] = [];
+    const desabonner = abonnerExecution((e) => evenements.push({ ...e }));
+    await raccorder('fusionner');
+    desabonner();
+    // La synchronisation qui suit le raccordement passe par le planificateur (progression visible).
+    expect(evenements.some((e) => e.enCours && e.recus > 0)).toBe(true);
     expect(await montants()).toEqual([1000, 2000]);
     await sur('A');
     await synchroniser();
@@ -128,7 +238,7 @@ describe('parcours du compte', () => {
   });
 
   async function creerSurA2() {
-    await creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: MDP, nomAppareil: 'A', ...OPT });
+    await (await creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: MDP, nomAppareil: 'A', ...OPT })).synchro;
   }
 
   it('B avec des données : remplacer donne exactement les données de A, avec instantané', async () => {
@@ -138,8 +248,8 @@ describe('parcours du compte', () => {
     await sur('B');
     await creerOperation(saisie({ montantCentimes: 2000 }));
     const auditAvant = await db.audit.count();
-    await connecterAppareil({ motDePasse: MDP, nomAppareil: 'B', ...OPT });
-    await choisirRaccordement('remplacer');
+    await connecter(MDP, 'B');
+    await raccorder('remplacer');
     expect(await montants()).toEqual([1000]);
     expect(await db.instantanes.count()).toBe(1);
     expect(await db.audit.count()).toBeGreaterThanOrEqual(auditAvant);
@@ -157,7 +267,7 @@ describe('parcours du compte', () => {
     await changerMotDePasseSynchro(MDP, 'nouveau mot de passe 1', OPT);
     await sur('B');
     await expect(connecterAppareil({ motDePasse: MDP, nomAppareil: 'B', ...OPT })).rejects.toBeInstanceOf(ErreurApi);
-    await connecterAppareil({ motDePasse: 'nouveau mot de passe 1', nomAppareil: 'B', ...OPT });
+    await connecter('nouveau mot de passe 1', 'B');
     expect(await montants()).toEqual([1000]);
   });
 
@@ -165,9 +275,9 @@ describe('parcours du compte', () => {
     await sur('A');
     await creerOperation(saisie({ montantCentimes: 1000 }));
     const code = await creerSurA();
-    await reinitialiserMotDePasse(code, 'nouveau mot de passe 2', OPT);
+    await (await reinitialiserMotDePasse(code, 'nouveau mot de passe 2', OPT)).synchro;
     await sur('B');
-    await connecterAppareil({ motDePasse: 'nouveau mot de passe 2', nomAppareil: 'B', ...OPT });
+    await connecter('nouveau mot de passe 2', 'B');
     expect(await montants()).toEqual([1000]);
     // A garde une session valide et synchronise toujours.
     await sur('A');
@@ -176,6 +286,18 @@ describe('parcours du compte', () => {
     await sur('B');
     await synchroniser();
     expect(await montants()).toEqual([1000, 3000]);
+  });
+
+  it('mot de passe réinitialisé par le code de secours : « non_connecte » effacé et synchronisation relancée', async () => {
+    await sur('A');
+    const code = await creerSurA();
+    await modifierEtatSynchro({ derniereErreur: 'non_connecte' });
+    await creerOperation(saisie({ montantCentimes: 2000 }));
+    const { synchro } = await reinitialiserMotDePasse(code, 'nouveau mot de passe 2', OPT);
+    expect((await lireEtatSynchro()).derniereErreur).toBeNull();
+    await synchro;
+    expect(await lireEtatSynchro()).toMatchObject({ derniereErreur: null, derniereSynchroLe: expect.any(String) as unknown });
+    expect(await db.outbox.count()).toBe(0);
   });
 
   it('secours sans clé locale : ErreurMetier', async () => {
@@ -194,10 +316,10 @@ describe('parcours du compte', () => {
     expect(await montants()).toEqual([1000]);
 
     await sur('B');
-    await creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: 'autre mot de passe 3', nomAppareil: 'B', ...OPT });
+    await (await creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: 'autre mot de passe 3', nomAppareil: 'B', ...OPT })).synchro;
     await sur('A');
-    expect(await connecterAppareil({ motDePasse: 'autre mot de passe 3', nomAppareil: 'A', ...OPT })).toEqual({ raccordementRequis: true });
-    await choisirRaccordement('fusionner');
+    expect(await connecter('autre mot de passe 3', 'A')).toEqual({ raccordementRequis: true });
+    await raccorder('fusionner');
     await sur('B');
     await synchroniser();
     expect(await montants()).toEqual([1000]);
@@ -217,7 +339,7 @@ describe('parcours du compte', () => {
     await creerOperation(saisie({ montantCentimes: 3000 }));
     const enAttente = await db.outbox.count();
 
-    expect(await connecterAppareil({ motDePasse: MDP, nomAppareil: 'A', ...OPT })).toEqual({ raccordementRequis: false });
+    expect(await connecter(MDP, 'A')).toEqual({ raccordementRequis: false });
     const apres = await lireEtatSynchro();
     expect(apres).toMatchObject({ actif: true, raccordement: 'fait', generation: avant.generation, derniereErreur: null });
     expect(apres.appareilId).not.toBe('ancien');
@@ -234,9 +356,9 @@ describe('parcours du compte', () => {
     const code = await creerSurA();
     await sur('B');
     await remettreCompteAZero(code);
-    await creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: 'autre mot de passe 3', nomAppareil: 'B', ...OPT });
+    await (await creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: 'autre mot de passe 3', nomAppareil: 'B', ...OPT })).synchro;
     await sur('A');
-    expect(await connecterAppareil({ motDePasse: 'autre mot de passe 3', nomAppareil: 'A', ...OPT })).toEqual({ raccordementRequis: true });
+    expect(await connecter('autre mot de passe 3', 'A')).toEqual({ raccordementRequis: true });
     expect(await lireEtatSynchro()).toMatchObject({ raccordement: 'premier', curseur: 0 });
   });
 
@@ -259,10 +381,11 @@ describe('parcours du compte', () => {
     const original = clients.A!;
     const sansPush = { ...original, pull: () => Promise.reject(new ErreurReseau()) } as ClientApi;
     definirClientApi(sansPush);
-    await expect(
-      creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: MDP, nomAppareil: 'A', ...OPT }),
-    ).resolves.toHaveProperty('codeSecours');
-    expect((await lireEtatSynchro()).actif).toBe(true);
+    const { codeSecours, synchro } = await creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: MDP, nomAppareil: 'A', ...OPT });
+    await synchro;
+    expect(codeSecours).toMatch(CODE_SECOURS);
+    // Panne réseau : reprise par le planificateur, rien n'est noté comme erreur.
+    expect(await lireEtatSynchro()).toMatchObject({ actif: true, derniereErreur: null });
   });
 
   it('détecte données métier et démonstration', async () => {
@@ -279,16 +402,18 @@ describe('parcours du compte', () => {
   it('secours : la génération locale n’est pas modifiée (le moteur détecte la restauration ailleurs)', async () => {
     const code = await creerSurA();
     await clients.A!.restaurationCompte(1, 'r-1');
-    await reinitialiserMotDePasse(code, 'nouveau mot de passe 2', OPT);
+    const { synchro } = await reinitialiserMotDePasse(code, 'nouveau mot de passe 2', OPT);
     expect((await lireEtatSynchro()).generation).toBe(1);
-    await expect(synchroniser()).rejects.toMatchObject({ name: 'ErreurGenerationPerimee' });
+    // La synchronisation relancée après le secours rencontre la génération périmée : raccordement à choisir.
+    await synchro;
+    expect(await lireEtatSynchro()).toMatchObject({ generation: 1, raccordement: 'generation' });
   });
 
   it('secours refusé quand le compte en ligne a été recréé depuis la connexion de l’appareil', async () => {
     const codeA = await creerSurA();
     await clients.B!.remiseAZero({ codeSecours: codeA });
     await sur('B');
-    await creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: 'autre mot de passe 3', nomAppareil: 'B', ...OPT });
+    await (await creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: 'autre mot de passe 3', nomAppareil: 'B', ...OPT })).synchro;
     await sur('A');
     // A garde l'ancienne clé de données ; même avec un code valide du nouveau compte, la ré-emballer casserait le compte.
     await expect(reinitialiserMotDePasse('AAAAA-AAAAA-AAAAA-AAAAA-AAAAA', 'nouveau mot de passe 2', OPT)).rejects.toThrow(/recréé/);
@@ -298,9 +423,10 @@ describe('parcours du compte', () => {
     await sur('A');
     await creerOperation(saisie());
     definirClientApi({ ...clients.A!, pull: () => Promise.reject(new ErreurApi(500, 'interne', 'Panne serveur.')) });
-    const { codeSecours } = await creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: MDP, nomAppareil: 'A', ...OPT });
-    expect(codeSecours).toMatch(/^([0-9A-Z]{5}-){4}[0-9A-Z]{5}$/);
-    expect((await lireEtatSynchro()).derniereErreur).not.toBeNull();
+    const { codeSecours, synchro } = await creerCompteSynchro({ codeInscription: serveur.codeInscription, motDePasse: MDP, nomAppareil: 'A', ...OPT });
+    expect(codeSecours).toMatch(CODE_SECOURS);
+    await synchro;
+    expect((await lireEtatSynchro()).derniereErreur).toBe('Panne serveur.');
   });
 
   it('connexion d’un appareil sans données : les anciennes suppressions en attente sont abandonnées', async () => {
@@ -309,12 +435,28 @@ describe('parcours du compte', () => {
     await creerSurA2();
     await sur('B');
     await db.outbox.add({ entite: 'operation', entiteId: op.id, action: 'delete', horodatage: new Date().toISOString(), version: 9 } as never);
-    expect(await connecterAppareil({ motDePasse: MDP, nomAppareil: 'B', ...OPT })).toEqual({ raccordementRequis: false });
+    expect(await connecter(MDP, 'B')).toEqual({ raccordementRequis: false });
     expect(await db.outbox.filter((o) => o.entite !== 'audit').count()).toBe(0);
     expect(await montants()).toEqual([1000]);
     await sur('A');
     await synchroniser();
     expect(await montants()).toEqual([1000]);
+  });
+
+  it('connexion d’un appareil sans données : la purge de l’outbox et l’activation forment une seule transaction', async () => {
+    await sur('A');
+    const op = await creerOperation(saisie({ montantCentimes: 1000 }));
+    await creerSurA2();
+    await sur('B');
+    await db.outbox.add({ entite: 'operation', entiteId: op.id, action: 'delete', horodatage: new Date().toISOString(), version: 9 } as never);
+    vi.spyOn(db.outbox, 'filter').mockImplementationOnce(() => {
+      throw new Error('panne de purge');
+    });
+    await expect(connecterAppareil({ motDePasse: MDP, nomAppareil: 'B', ...OPT })).rejects.toThrow('panne de purge');
+    vi.restoreAllMocks();
+    // Rien n'a été activé : aucun cycle ne peut envoyer l'ancienne suppression.
+    expect((await lireEtatSynchro()).actif).toBe(false);
+    expect(await lireCleDonneesBrute()).toBeNull();
   });
 
   describe('raccordement après une restauration ailleurs (génération)', () => {
@@ -325,7 +467,7 @@ describe('parcours du compte', () => {
       const y = await creerOperation(saisie({ montantCentimes: 2000, commentaire: 'Y' }));
       await creerSurA2();
       await sur('B');
-      await connecterAppareil({ motDePasse: MDP, nomAppareil: 'B', ...OPT });
+      await connecter(MDP, 'B');
       expect(await montants()).toEqual([1000, 2000]);
       await clients.A!.restaurationCompte(1, 'r-1');
       const x = (await db.operations.toArray()).find((o) => o.commentaire === 'X')!;
@@ -344,7 +486,7 @@ describe('parcours du compte', () => {
     it('remplacer : instantané, outbox réduite à l’audit, génération mise à jour, justificatifs gardés', async () => {
       await preparer();
       horsPull();
-      await choisirRaccordement('remplacer');
+      await raccorder('remplacer');
       const etat = await lireEtatSynchro();
       expect(etat).toMatchObject({ raccordement: 'fait', generation: 2, curseur: 0 });
       expect(await db.revisionsSynchro.count()).toBe(0);
@@ -365,7 +507,7 @@ describe('parcours du compte', () => {
     it('fusionner : instantané, modifications en attente gardées (édition), génération mise à jour, justificatifs gardés', async () => {
       const { x, y } = await preparer();
       horsPull();
-      await choisirRaccordement('fusionner');
+      await raccorder('fusionner');
       const etat = await lireEtatSynchro();
       expect(etat).toMatchObject({ raccordement: 'fait', generation: 2, curseur: 0 });
       expect(await db.revisionsSynchro.count()).toBe(0);

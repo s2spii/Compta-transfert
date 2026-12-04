@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { db, viderBase } from '../db';
-import { modifierEtatSynchro } from './etat';
+import { ErreurReseau } from './client';
+import { lireEtatSynchro, modifierEtatSynchro } from './etat';
 import {
   DELAI_ANTI_REBOND_MS,
   INTERVALLE_SYNCHRO_MS,
   abonnerExecution,
   demanderSynchro,
+  demanderSynchroApresCompte,
   demarrerSynchroAutomatique,
 } from './planificateur';
 
@@ -212,6 +214,38 @@ describe('planificateur', () => {
     await ecouler();
     desabonner();
     expect(evenements).toContain('boum');
+  });
+
+  it('après un parcours du compte : le cycle en cours est attendu, puis un cycle est lancé (jamais ignoré)', async () => {
+    let fin!: () => void;
+    const cycle = vi.fn(() => new Promise<void>((r) => (fin = r)));
+    arreter = demarrerSynchroAutomatique({ synchroniser: cycle });
+    await ecouler();
+    expect(cycle).toHaveBeenCalledTimes(1);
+    const apresCompte = vi.fn(() => Promise.resolve());
+    let termine = false;
+    void demanderSynchroApresCompte({ synchroniser: apresCompte }).then(() => (termine = true));
+    await ecouler();
+    expect(apresCompte).not.toHaveBeenCalled();
+    fin();
+    await ecouler();
+    expect(apresCompte).toHaveBeenCalledTimes(1);
+    expect(termine).toBe(true);
+  });
+
+  it('après un parcours du compte : une erreur est notée dans l’état local (sauf réseau) et n’est jamais propagée', async () => {
+    const evenements: Array<string | null> = [];
+    const desabonner = abonnerExecution((e) => evenements.push(e.erreur));
+    await expect(demanderSynchroApresCompte({ synchroniser: () => Promise.reject(new ErreurReseau()) })).resolves.toBeUndefined();
+    expect((await lireEtatSynchro()).derniereErreur).toBeNull();
+    await expect(demanderSynchroApresCompte({ synchroniser: () => Promise.reject(new Error('Panne serveur.')) })).resolves.toBeUndefined();
+    desabonner();
+    expect((await lireEtatSynchro()).derniereErreur).toBe('Panne serveur.');
+    expect(evenements).toContain('Panne serveur.');
+    // Session expirée déjà notée par le moteur : elle n'est pas écrasée.
+    await modifierEtatSynchro({ derniereErreur: 'non_connecte' });
+    await demanderSynchroApresCompte({ synchroniser: () => Promise.reject(new Error('Session expirée.')) });
+    expect((await lireEtatSynchro()).derniereErreur).toBe('non_connecte');
   });
 
   it('demanderSynchro : null sans cycle possible, et ne lève pas sur erreur', async () => {

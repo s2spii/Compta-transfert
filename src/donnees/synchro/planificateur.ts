@@ -4,7 +4,8 @@
  */
 import Dexie from 'dexie';
 import { db } from '../db';
-import { lireEtatSynchro } from './etat';
+import { ErreurReseau } from './client';
+import { lireEtatSynchro, modifierEtatSynchro } from './etat';
 import { synchroniser, type ResultatSynchro } from './moteur';
 
 export const DELAI_ANTI_REBOND_MS = 3_000;
@@ -21,6 +22,8 @@ export interface ExecutionSynchro {
 let execution: ExecutionSynchro = { enCours: false, erreur: null, recus: 0, envoyes: 0 };
 const abonnes = new Set<(e: ExecutionSynchro) => void>();
 let drapeauEnCours = false;
+/** Cycle en cours dans cet onglet (ne rejette jamais) : une demande qui ne doit pas être ignorée l'attend. */
+let cycleCourant: Promise<unknown> | null = null;
 /** Un déclencheur automatique est arrivé pendant un cycle : un cycle de rattrapage suivra. */
 let rattrapage: (() => Promise<unknown>) | null = null;
 
@@ -54,13 +57,20 @@ async function dansVerrou<T>(travail: () => Promise<T>): Promise<T | null> {
  * Un cycle, si les conditions sont réunies ; `null` sinon. Ne lève jamais : l'erreur est
  * enregistrée dans l'état observable.
  */
-async function lancerCycle(automatique: boolean, fonction: () => Promise<unknown>): Promise<unknown> {
+function lancerCycle(automatique: boolean, fonction: () => Promise<unknown>): Promise<unknown> {
   if (drapeauEnCours) {
     if (automatique) rattrapage = fonction;
-    return null;
+    return Promise.resolve(null);
   }
-  if (horsLigne()) return null;
+  if (horsLigne()) return Promise.resolve(null);
   drapeauEnCours = true;
+  // `executerCycle` atteint toujours un `await` avant son `finally` : l'affectation précède sa fin.
+  const cycle = executerCycle(automatique, fonction);
+  cycleCourant = cycle;
+  return cycle;
+}
+
+async function executerCycle(automatique: boolean, fonction: () => Promise<unknown>): Promise<unknown> {
   try {
     const etat = await lireEtatSynchro();
     if (!etat.actif || etat.raccordement !== 'fait') return null;
@@ -85,6 +95,7 @@ async function lancerCycle(automatique: boolean, fonction: () => Promise<unknown
     return null;
   } finally {
     drapeauEnCours = false;
+    cycleCourant = null;
     const suite = rattrapage;
     rattrapage = null;
     // Un seul cycle de rattrapage, quel que soit le nombre de déclencheurs ignorés ; les gardes
@@ -98,6 +109,39 @@ const cycleReel = () => synchroniser({ progression: (p) => publier({ recus: p.re
 /** « Synchroniser maintenant » : `null` si aucun cycle n'a pu s'exécuter ; ne lève jamais. */
 export async function demanderSynchro(): Promise<ResultatSynchro | null> {
   return (await lancerCycle(false, cycleReel)) as ResultatSynchro | null;
+}
+
+/**
+ * Note dans l'état local l'erreur de la synchronisation qui suit un parcours du compte. Une panne
+ * réseau n'est pas notée (les déclencheurs la reprennent) ; une session expirée ou un raccordement
+ * à choisir, déjà notés par le moteur, ne sont pas écrasés.
+ */
+async function noterErreurApresCompte(erreur: unknown): Promise<void> {
+  if (erreur instanceof ErreurReseau) return;
+  const etat = await lireEtatSynchro();
+  if (etat.derniereErreur === 'non_connecte' || etat.raccordement !== 'fait') return;
+  await modifierEtatSynchro({ derniereErreur: erreur instanceof Error ? erreur.message : 'Erreur de synchronisation.' });
+}
+
+/**
+ * Synchronisation qui suit un parcours du compte (création, connexion, raccordement, mot de passe
+ * réinitialisé) : elle passe par le planificateur, donc la progression s'affiche dans Paramètres ›
+ * Synchronisation (spec §6.7) et le dialogue du parcours peut se fermer sans l'attendre. Jamais
+ * ignorée : un cycle déjà en cours dans l'onglet (il a pu lire l'état d'avant le parcours) est
+ * attendu, puis un cycle est lancé. Ne lève jamais : une erreur autre que réseau est aussi notée
+ * dans l'état local, le parcours étant déjà acquis côté serveur. `synchroniser` : tests seulement.
+ */
+export async function demanderSynchroApresCompte(options: { synchroniser?: () => Promise<unknown> } = {}): Promise<void> {
+  const fonction = options.synchroniser ?? cycleReel;
+  while (cycleCourant) await cycleCourant;
+  await lancerCycle(false, async () => {
+    try {
+      return await fonction();
+    } catch (erreur) {
+      await noterErreurApresCompte(erreur);
+      throw erreur;
+    }
+  });
 }
 
 const MOTIF_PARTIE = /^idb:\/\/([^/]+)\/([^/]+)\//;
