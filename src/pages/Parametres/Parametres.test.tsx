@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { db, viderBase } from '@/donnees/db';
 import { lireParametres } from '@/donnees/parametres';
 import { creerOperation } from '@/donnees/operations';
+import { modifierEtatSynchro, oublierSynchroLocale } from '@/donnees/synchro/etat';
 import type { SauvegardeValidee } from '@/sauvegarde/format';
 import { FournisseurToasts } from '@/ui/Toasts';
 import PageParametres from './index';
@@ -26,6 +27,29 @@ async function section(nom: RegExp | string) {
 
 beforeEach(async () => {
   await viderBase();
+});
+
+describe('Paramètres › À propos', () => {
+  it('synchronisation inactive : tout reste sur l’appareil', async () => {
+    await oublierSynchroLocale();
+    monter();
+    const aPropos = await section('À propos');
+    expect(await within(aPropos).findByText(/Aucune donnée ne quitte cet appareil/)).toBeInTheDocument();
+    expect(within(aPropos).queryByText(/synchronisées entre vos appareils/)).not.toBeInTheDocument();
+  });
+
+  it('synchronisation active : la promesse dit que les données circulent, uniquement chiffrées', async () => {
+    await modifierEtatSynchro({ actif: true, raccordement: 'fait' });
+    monter();
+    const aPropos = await section('À propos');
+    expect(
+      await within(aPropos).findByText(
+        'Vos données sont synchronisées entre vos appareils, uniquement chiffrées : ni l’hébergeur ni la base de données ne peuvent les lire.',
+      ),
+    ).toBeInTheDocument();
+    expect(within(aPropos).queryByText(/Aucune donnée ne quitte cet appareil/)).not.toBeInTheDocument();
+    await oublierSynchroLocale();
+  });
 });
 
 describe('Paramètres › Général', () => {
@@ -241,6 +265,43 @@ describe('Paramètres › Sauvegarde et démonstration', () => {
     );
     const dialogue = await screen.findByRole('dialog', { name: 'Restaurer une sauvegarde' });
     expect(normaliser(within(dialogue).getByRole('note').textContent)).toMatch(/1 justificatif d’un format non pris en charge sera disponible en téléchargement seulement/);
+  });
+
+  it('l’aperçu de restauration annonce le retour de tous les appareils quand la synchro est active', async () => {
+    const { DialogueRestauration } = await import('./DialogueRestauration');
+    const { FORMAT_SAUVEGARDE } = await import('@/sauvegarde/format');
+    const { modifierEtatSynchro } = await import('@/donnees/synchro/etat');
+    const zero = { operations: 0, depots: 0, piecesJointes: 0, journees: 0, importLots: 0, profilsImport: 0, audit: 0, outbox: 0, parametres: 0 };
+    const sauvegarde: SauvegardeValidee = {
+      meta: { format: FORMAT_SAUVEGARDE, versionFormat: 1, versionSchema: 1, versionApp: '0.1.0', creeLe: '2026-11-30T20:00:00.000Z', poste: 'Caisse', piecesJointes: 'fichiers' as const, compteurs: zero },
+      tables: { operations: [], depots: [], piecesJointes: [], journees: [], importLots: [], profilsImport: [], audit: [], outbox: [], parametres: [] },
+    };
+    const vue = () => (
+      <FournisseurToasts>
+        <DialogueRestauration etape={{ type: 'apercu', nom: 's.zip', sauvegarde, actuels: zero }} onEtape={() => undefined} onFermer={() => undefined} onAutreFichier={() => undefined} />
+      </FournisseurToasts>
+    );
+    const { unmount } = render(vue());
+    await screen.findByRole('dialog', { name: 'Restaurer une sauvegarde' });
+    expect(screen.queryByText(/Tous vos appareils reviendront à cet état\./)).toBeNull();
+    unmount();
+    await modifierEtatSynchro({ actif: true });
+    render(vue());
+    expect(await screen.findByText(/Tous vos appareils reviendront à cet état\./)).toBeInTheDocument();
+  });
+
+  it('la confirmation de restauration d’un instantané annonce le retour de tous les appareils quand la synchro est active', async () => {
+    const u = userEvent.setup();
+    const { creerInstantane } = await import('@/sauvegarde/instantanes');
+    const { modifierEtatSynchro } = await import('@/donnees/synchro/etat');
+    await creerOperation({ dateHeure: '2026-11-30T10:00:00.000Z', operateur: 'WU', type: 'ENVOI', montantCentimes: 1000 });
+    await creerInstantane('manuel');
+    await modifierEtatSynchro({ actif: true });
+    monter();
+    await section('Sauvegarde');
+    await u.click(await screen.findByRole('button', { name: /Restaurer l’instantané du/ }));
+    const dialogue = await screen.findByRole('alertdialog').catch(() => screen.findByRole('dialog'));
+    expect(within(dialogue).getByText(/Tous vos appareils reviendront à cet état\./)).toBeInTheDocument();
   });
 
   it('refuse un fichier de restauration invalide sans rien modifier', async () => {

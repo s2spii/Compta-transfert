@@ -42,7 +42,8 @@ describe('dépôts', () => {
       version: 1,
     });
     expect(await db.audit.where('[entite+entiteId]').equals(['depot', depot.id]).count()).toBe(1);
-    expect(await db.outbox.count()).toBe(1);
+    expect(await db.outbox.where('entite').equals('depot').count()).toBe(1);
+    expect(await db.outbox.where('entite').equals('audit').count()).toBe(1);
   });
 
   it('refuse une répartition dont la somme diffère du montant', async () => {

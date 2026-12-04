@@ -59,10 +59,14 @@ export const ACTIONS_AUDIT = [
   'verrouillage',
   /** Revue K (D-19) : montants figés d'une journée clôturée recalculés (retrait de la démonstration). */
   'refigeage',
+  /** Synchronisation : version locale écrasée par une version distante plus récente. */
+  'conflit_synchro',
+  /** Synchronisation : création de compte, connexion, déconnexion, changement de secrets. */
+  'synchronisation',
 ] as const;
 export type ActionAudit = (typeof ACTIONS_AUDIT)[number];
 
-export const ENTITES_AUDIT = ['operation', 'depot', 'journee', 'import', 'profil_import', 'parametres', 'systeme'] as const;
+export const ENTITES_AUDIT = ['operation', 'depot', 'journee', 'import', 'profil_import', 'parametres', 'systeme', 'synchronisation'] as const;
 export type EntiteAudit = (typeof ENTITES_AUDIT)[number];
 
 /** Entités synchronisables (outbox). */
@@ -73,6 +77,7 @@ export const ENTITES_SYNCHRO = [
   'journee',
   'import',
   'profil_import',
+  'audit',
   'parametres',
 ] as const;
 export type EntiteSynchro = (typeof ENTITES_SYNCHRO)[number];

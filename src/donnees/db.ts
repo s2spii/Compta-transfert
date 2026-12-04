@@ -6,6 +6,7 @@
  * `where()` ; les autres filtres se font en mémoire.
  */
 import Dexie, { type EntityTable } from 'dexie';
+import type { EtatSynchroLocal, CleDonneesLocale, RevisionSynchro } from './synchro/types';
 import type {
   AuditEntree,
   Depot,
@@ -32,6 +33,8 @@ export type BaseComptaTransfert = Dexie & {
   outbox: EntityTable<OutboxSynchro, 'id'>;
   parametres: EntityTable<Parametres, 'cle'>;
   instantanes: EntityTable<Instantane, 'id'>;
+  synchro: EntityTable<EtatSynchroLocal | CleDonneesLocale, 'cle'>;
+  revisionsSynchro: EntityTable<RevisionSynchro, 'cle'>;
 };
 
 /** Schéma v1. Syntaxe Dexie : clé primaire en premier, `++` auto-incrément, `[a+b]` index composé. */
@@ -49,9 +52,13 @@ export const SCHEMA_V1 = {
   instantanes: 'id, creeLe, jour',
 } as const;
 
+/** Schéma v2 : état local de synchronisation (jamais sauvegardé ni synchronisé). */
+export const SCHEMA_V2 = { ...SCHEMA_V1, synchro: 'cle', revisionsSynchro: 'cle' } as const;
+
 export function creerBase(nom: string = NOM_BASE): BaseComptaTransfert {
   const base = new Dexie(nom) as BaseComptaTransfert;
   base.version(1).stores(SCHEMA_V1);
+  base.version(2).stores(SCHEMA_V2);
   return base;
 }
 
@@ -70,7 +77,9 @@ export const TABLES = [
   'outbox',
   'parametres',
   'instantanes',
-] as const satisfies readonly (keyof typeof SCHEMA_V1)[];
+  'synchro',
+  'revisionsSynchro',
+] as const satisfies readonly (keyof typeof SCHEMA_V2)[];
 export type NomTable = (typeof TABLES)[number];
 
 /** Vide toutes les tables (tests, restauration complète). */

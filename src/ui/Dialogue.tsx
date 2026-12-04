@@ -25,6 +25,8 @@ export interface ProprietesDialogue {
   taille?: 'normal' | 'large';
   /** Ferme le dialogue au clic sur le fond (défaut : vrai). */
   fermerAuClicExterieur?: boolean;
+  /** Affiche le bouton « Fermer » de l'en-tête (défaut : vrai) ; faux quand la fermeture passe par une action du pied. */
+  boutonFermer?: boolean;
 }
 
 export function Dialogue({
@@ -37,6 +39,7 @@ export function Dialogue({
   variante = 'centre',
   taille = 'normal',
   fermerAuClicExterieur = true,
+  boutonFermer = true,
 }: ProprietesDialogue) {
   const ref = useRef<HTMLDialogElement>(null);
   const declencheur = useRef<HTMLElement | null>(null);
@@ -135,7 +138,9 @@ export function Dialogue({
                 </p>
               ) : null}
             </div>
-            <Bouton variante="discret" aria-label="Fermer" onClick={onFermer} className="-mr-2 -mt-1 shrink-0" icone={<IconeFermer />} />
+            {boutonFermer ? (
+              <Bouton variante="discret" aria-label="Fermer" onClick={onFermer} className="-mr-2 -mt-1 shrink-0" icone={<IconeFermer />} />
+            ) : null}
           </header>
           {children ? <div className="overflow-y-auto overscroll-contain px-5 py-4">{children}</div> : null}
           {actions ? <footer className="flex flex-wrap justify-end gap-2 border-t border-trait px-5 py-3 zone-securisee-bas">{actions}</footer> : null}

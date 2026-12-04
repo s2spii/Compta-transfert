@@ -8,7 +8,7 @@ import type { Parametres } from '@/domaine/types';
 import { Bouton } from '@/ui/Bouton';
 import { Carte } from '@/ui/Carte';
 
-export type IdSection = 'general' | 'calcul' | 'alertes' | 'securite' | 'sauvegarde' | 'stockage' | 'demo' | 'a-propos';
+export type IdSection = 'general' | 'calcul' | 'alertes' | 'securite' | 'sauvegarde' | 'synchronisation' | 'stockage' | 'demo' | 'a-propos';
 
 export const SECTIONS: readonly { id: IdSection; libelle: string }[] = [
   { id: 'general', libelle: 'Général' },
@@ -16,6 +16,7 @@ export const SECTIONS: readonly { id: IdSection; libelle: string }[] = [
   { id: 'alertes', libelle: 'Alertes' },
   { id: 'securite', libelle: 'Sécurité' },
   { id: 'sauvegarde', libelle: 'Sauvegarde' },
+  { id: 'synchronisation', libelle: 'Synchronisation' },
   { id: 'stockage', libelle: 'Stockage' },
   { id: 'demo', libelle: 'Démonstration' },
   { id: 'a-propos', libelle: 'À propos' },

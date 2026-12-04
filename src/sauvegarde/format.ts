@@ -30,9 +30,9 @@ export const FICHIER_DONNEES_ZIP = 'donnees.json';
 export const TAILLE_MAX_SAUVEGARDE_OCTETS = 200 * 1024 * 1024;
 export const DOSSIER_PIECES_ZIP = 'pieces-jointes/';
 
-export type TableSauvegardee = Exclude<NomTable, 'instantanes'>;
+export type TableSauvegardee = Exclude<NomTable, 'instantanes' | 'synchro' | 'revisionsSynchro'>;
 
-export const TABLES_SAUVEGARDEES: readonly TableSauvegardee[] = TABLES.filter((t): t is TableSauvegardee => t !== 'instantanes');
+export const TABLES_SAUVEGARDEES: readonly TableSauvegardee[] = TABLES.filter((t): t is TableSauvegardee => t !== 'instantanes' && t !== 'synchro' && t !== 'revisionsSynchro');
 
 export const LIBELLES_TABLES: Record<TableSauvegardee, string> = {
   operations: 'Opérations',

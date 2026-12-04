@@ -3,9 +3,11 @@
  * (date, poste, compteurs comparés aux données actuelles) → confirmation explicite →
  * remplacement. Un fichier invalide est refusé sans rien modifier.
  */
+import { useLiveQuery } from 'dexie-react-hooks';
 import { useState, type FormEvent } from 'react';
 import { formaterDateHeure } from '@/domaine/dates';
 import { messageErreur } from '@/donnees/erreurs';
+import { lireEtatSynchro } from '@/donnees/synchro/etat';
 import { messagePiecesTelechargementSeul } from '@/sauvegarde/export';
 import { compterPiecesTelechargementSeul, TABLES_SAUVEGARDEES, LIBELLES_TABLES, type CompteursSauvegarde, type SauvegardeValidee } from '@/sauvegarde/format';
 import { dechiffrerFichierSauvegarde, lireFichierSauvegarde } from '@/sauvegarde/lecture';
@@ -98,6 +100,7 @@ function EtapeApercu({
   const action = useActionUnique();
   const chargement = action.enCours;
   const [erreur, setErreur] = useState<string | null>(null);
+  const synchroActive = useLiveQuery(async () => (await lireEtatSynchro()).actif, [], false);
   const { meta } = etape.sauvegarde;
   // Revue K (D-16) : justificatifs d'un format non pris en charge, restaurés en téléchargement seul.
   const telechargementSeul = messagePiecesTelechargementSeul(compterPiecesTelechargementSeul(etape.sauvegarde.tables.piecesJointes), 'restauration');
@@ -170,6 +173,7 @@ function EtapeApercu({
           Toutes les données actuelles de cet appareil seront remplacées par celles de la sauvegarde. Une copie des données actuelles est
           conservée dans les instantanés locaux, pour pouvoir revenir en arrière. Le journal d’audit de cet appareil est conservé : celui
           de la sauvegarde y est ajouté.
+          {synchroActive ? ' Tous vos appareils reviendront à cet état.' : ''}
         </p>
       </div>
       <CaseACocher libelle="J’ai compris : remplacer les données actuelles" coche={compris} onChange={setCompris} />

@@ -57,8 +57,9 @@ export interface EntreeAuditSaisie {
 
 /** Ajoute une entrée au journal d'audit (append-only). */
 export async function ecrireAudit(ctx: Pick<ContexteEcriture, 'poste' | 'maintenant'>, entree: EntreeAuditSaisie): Promise<void> {
+  const id = genererIdChronologique(ctx.maintenant);
   await db.audit.add({
-    id: genererIdChronologique(ctx.maintenant),
+    id,
     horodatage: ctx.maintenant,
     poste: ctx.poste,
     action: entree.action,
@@ -68,6 +69,7 @@ export async function ecrireAudit(ctx: Pick<ContexteEcriture, 'poste' | 'mainten
     ...(entree.avant !== undefined ? { avant: entree.avant } : {}),
     ...(entree.apres !== undefined ? { apres: entree.apres } : {}),
   });
+  await ecrireOutbox(ctx, 'audit', id, 'upsert', 1);
 }
 
 /** Ajoute une entrée à l'outbox de synchronisation (aucun consommateur pour l'instant). */

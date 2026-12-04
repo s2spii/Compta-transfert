@@ -14,6 +14,7 @@ import { SectionCalcul } from './SectionCalcul';
 import { SectionGeneral } from './SectionGeneral';
 import { SectionSauvegarde } from './SectionSauvegarde';
 import { SectionSecurite } from './SectionSecurite';
+import { SectionSynchronisation } from './SectionSynchronisation';
 import { SectionAPropos, SectionDemo, SectionStockage } from './SectionsInfos';
 
 function Sommaire() {
@@ -62,6 +63,7 @@ export default function PageParametres() {
             <SectionAlertes parametres={parametres} signaler={signaler} />
             <SectionSecurite parametres={parametres} />
             <SectionSauvegarde parametres={parametres} />
+            <SectionSynchronisation />
             <SectionStockage />
             <SectionDemo />
             <SectionAPropos />

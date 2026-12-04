@@ -94,6 +94,12 @@ describe('aller-retour export → vider → restaurer', () => {
       const apres = await contenuBase();
       for (const t of TABLES_SAUVEGARDEES) {
         if (t === 'audit' || t === 'parametres' || t === 'piecesJointes') continue;
+        if (t === 'outbox') {
+          // Les entrées d'audit de l'outbox suivent le journal (la restauration en ajoute une).
+          const sansAudit = (l: unknown) => (l as { entite: string }[]).filter((o) => o.entite !== 'audit');
+          expect(sansAudit(apres[t]), t).toEqual(sansAudit(avant[t]));
+          continue;
+        }
         expect(apres[t], t).toEqual(avant[t]);
       }
       // Pièces jointes : métadonnées et octets identiques.

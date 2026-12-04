@@ -12,6 +12,7 @@ import { LienBouton } from '@/ui/Bouton';
 import { Dialogue } from '@/ui/Dialogue';
 import { useEnLigne, useJourCourant } from '@/ui/hooks';
 import { IconeEnLigne, IconeHorsLigne, IconeMenu, IconePlus } from '@/ui/icones';
+import { IndicateurSynchro } from './IndicateurSynchro';
 import { NAVIGATION_BASSE, NAVIGATION_PLUS, NAVIGATION_PRINCIPALE, NAVIGATION_SECONDAIRE, type EntreeNavigation } from './navigation';
 
 // ─── Raccourci « N » : nouvelle opération ───────────────────────────────────
@@ -221,7 +222,10 @@ export function Coquille() {
               </time>
             </p>
           </div>
-          <IndicateurReseau />
+          <div className="flex items-center gap-2">
+            <IndicateurSynchro />
+            <IndicateurReseau />
+          </div>
         </header>
         <main id="contenu" tabIndex={-1} className="mx-auto w-full max-w-6xl flex-1 px-4 pb-28 pt-5 outline-none sm:px-6 pc:pb-10">
           <Outlet />
