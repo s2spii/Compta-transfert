@@ -162,6 +162,12 @@ describe('restauration sur un appareil synchronisé', () => {
 
   it('échec de l’envoi après la propagation : la nouvelle génération est écrite et l’outbox garde de quoi renvoyer', async () => {
     const sauvegarde = await preparer();
+    await creerOperation(saisie(3000));
+    await synchroniser();
+    await sur('B');
+    await synchroniser();
+    expect(await montants()).toEqual([1000, 2000, 3000]); // état de départ de B, différent de la sauvegarde
+    await sur('A');
     definirClientApi({ ...clients.A!, push: () => Promise.reject(new ErreurReseau()) });
     await restaurerSauvegarde(sauvegarde);
     expect(await lireEtatSynchro()).toMatchObject({ generation: 2, restaurationAPropager: false });
@@ -170,8 +176,10 @@ describe('restauration sur un appareil synchronisé', () => {
     await synchroniser();
     expect(await db.outbox.count()).toBe(0);
     await sur('B');
-    await choisirRaccordement('remplacer').catch(() => undefined);
-    await synchroniser().catch(() => undefined);
+    await expect(synchroniser()).rejects.toMatchObject({ name: 'ErreurGenerationPerimee' });
+    expect((await lireEtatSynchro()).raccordement).toBe('generation');
+    await choisirRaccordement('remplacer');
+    await synchroniser();
     expect(await montants()).toEqual([1000, 2000]);
   });
 
