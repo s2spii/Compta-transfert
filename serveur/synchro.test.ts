@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ENTETE_CSRF, LIMITE_PULL, TAILLE_MORCEAU_PIECE, type Changement, type ReponsePull, type ReponsePush } from '../src/domaine/synchro';
 import type { Base } from './base';
 import { traiterRequete, type Environnement } from './routeur';
+import { OCTETS_MAX_PAGE_PULL } from './synchro';
 import { creerBasePglite } from './test/basePglite';
 import { ORIGINE_TEST, appeler } from './test/requetes';
 
@@ -85,6 +86,29 @@ describe('synchro serveur', () => {
     expect(pages.map((p) => p.enregistrements.length)).toEqual([LIMITE_PULL, LIMITE_PULL, 200]);
     expect(pages.map((p) => p.termine)).toEqual([false, false, true]);
     expect(pages.map((p) => p.curseur)).toEqual([500, 1000, 1200]);
+  });
+
+  it('pull plafonné en octets : la page s’arrête vers 4 Mo, toujours au moins un enregistrement, curseur juste', async () => {
+    const Mo = 1024 * 1024;
+    expect(OCTETS_MAX_PAGE_PULL).toBe(4 * Mo);
+    const inserer = (id: string, octets: number) =>
+      base.requete("INSERT INTO enregistrements (tbl, id, rev, supprime, contenu) VALUES ('operations', $1, nextval('revisions'), false, repeat('A', $2))", [id, octets]);
+    // Cinq enregistrements de 1 Mo, un de 5 Mo (plus gros que le plafond à lui seul), puis un petit.
+    for (let i = 1; i <= 5; i++) await inserer(`g${i}`, Mo);
+    await inserer('enorme', 5 * Mo);
+    await inserer('petit', 10);
+    const pages: ReponsePull[] = [];
+    let depuis = 0;
+    for (;;) {
+      const p = (await tirer(depuis)).corps as ReponsePull;
+      pages.push(p);
+      depuis = p.curseur;
+      if (p.termine) break;
+    }
+    expect(pages.map((p) => p.enregistrements.map((e) => e.id))).toEqual([['g1', 'g2', 'g3', 'g4'], ['g5'], ['enorme'], ['petit']]);
+    expect(pages.map((p) => p.termine)).toEqual([false, false, false, true]);
+    expect(pages.map((p) => p.curseur)).toEqual([4, 5, 6, 7]);
+    for (const p of pages) expect(p.enregistrements.every((e) => e.contenu.length > 0)).toBe(true);
   });
 
   it('deux push concurrents produisent des rev sans trou visible par un pull intercalé', async () => {

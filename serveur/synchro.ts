@@ -8,12 +8,24 @@ import { exigerSession } from './sessions';
 /** Verrou consultatif commun au push, à la restauration et au dépôt de morceaux. */
 const VERROU_PUSH = 7243002;
 
+/**
+ * Contenu chiffré au plus par page de réception : la réponse reste sous la limite d'environ 6 Mo
+ * des fonctions Netlify (500 enregistrements de 512 Kio la dépasseraient). Une page contient
+ * toujours au moins un enregistrement, sinon la réception resterait bloquée au même curseur.
+ */
+export const OCTETS_MAX_PAGE_PULL = 4 * 1024 * 1024;
+
 interface LigneEnregistrement extends Record<string, unknown> {
   tbl: string;
   id: string;
   rev: number | string | bigint;
   supprime: boolean;
   contenu: string;
+}
+
+interface LignePull extends LigneEnregistrement {
+  /** Dans le plafond d'octets de la page (le contenu des autres lignes n'est pas lu). */
+  garde: boolean;
 }
 
 const versEnregistrement = (l: LigneEnregistrement): EnregistrementServeur => ({
@@ -56,12 +68,23 @@ export async function pull(req: Request, env: Environnement): Promise<Response> 
   return env.base.transaction(async (tx) => {
     await exigerSession(tx, req, env.maintenant());
     if ((await lireGeneration(tx)) !== generation) throw perimee();
-    const lignes = await tx.requete<LigneEnregistrement>(
-      'SELECT tbl, id, rev, supprime, contenu FROM enregistrements WHERE rev > $1 ORDER BY rev LIMIT $2',
-      [depuis, LIMITE_PULL + 1],
+    // Cumul des tailles dans l'ordre des révisions (`octet_length` ne lit pas le contenu) : seules les
+    // lignes dans le plafond, et toujours la première, renvoient leur contenu.
+    const lignes = await tx.requete<LignePull>(
+      `SELECT tbl, id, rev, supprime, CASE WHEN garde THEN contenu ELSE '' END AS contenu, garde FROM (
+         SELECT tbl, id, rev, supprime, contenu,
+                (row_number() OVER w = 1 OR sum(octet_length(contenu)) OVER w <= $3) AS garde
+         FROM enregistrements WHERE rev > $1
+         WINDOW w AS (ORDER BY rev ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+         ORDER BY rev LIMIT $2
+       ) t ORDER BY rev`,
+      [depuis, LIMITE_PULL + 1, OCTETS_MAX_PAGE_PULL],
     );
-    const termine = lignes.length <= LIMITE_PULL;
-    const enregistrements = lignes.slice(0, LIMITE_PULL).map(versEnregistrement);
+    const gardees = lignes.slice(0, LIMITE_PULL);
+    const coupure = gardees.findIndex((l) => !l.garde);
+    const page = coupure < 0 ? gardees : gardees.slice(0, coupure);
+    const termine = coupure < 0 && lignes.length <= LIMITE_PULL;
+    const enregistrements = page.map(versEnregistrement);
     const curseur = enregistrements.at(-1)?.rev ?? depuis;
     return reponseJson({ generation, enregistrements, curseur, termine });
   });

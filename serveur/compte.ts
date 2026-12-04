@@ -188,6 +188,8 @@ export async function reinitialiserParSecours(req: Request, env: Environnement):
       corps.cleDonneesEmballee,
     ]);
     await tx.requete('DELETE FROM sessions');
+    // Nouveau mot de passe : les échecs de connexion comptés contre l'ancien ne doivent pas temporiser le nouveau.
+    await effacerTentatives(tx, 'connexion');
     const { id, jeton } = await creerSession(tx, corps.nomAppareil, maintenant);
     return reponseSession({ ...ancien, cle_donnees_emballee: corps.cleDonneesEmballee }, id, jeton);
   });

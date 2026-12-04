@@ -26,6 +26,23 @@ export function reponseJson(corps: unknown, statut = 200, entetes?: HeadersInit)
   return new Response(JSON.stringify(corps), { status: statut, headers: h });
 }
 
+const LONGUEUR_MAX_MESSAGE_JOURNAL = 200;
+const CHAINE_CONNEXION = /postgres(?:ql)?:\/\/\S*/gi;
+
+/**
+ * Ligne de journal d'une erreur interne : nom, code (SQLSTATE de Postgres, ou code système) et
+ * message sur une ligne, chaînes de connexion masquées puis tronqué. Jamais de corps de requête,
+ * de cookie ni de `DATABASE_URL` : seule l'erreur elle-même est lue.
+ */
+export function resumeErreurInterne(e: unknown): string {
+  if (!(e instanceof Error)) return `Erreur interne (${typeof e})`;
+  const code = (e as { code?: unknown }).code;
+  const codeLisible = typeof code === 'string' && /^[0-9A-Za-z_]{1,32}$/.test(code) ? ` [${code}]` : '';
+  const message = e.message.replace(CHAINE_CONNEXION, '[chaîne de connexion masquée]').replace(/\s+/g, ' ').trim();
+  const tronque = message.length > LONGUEUR_MAX_MESSAGE_JOURNAL ? `${message.slice(0, LONGUEUR_MAX_MESSAGE_JOURNAL)}…` : message;
+  return `Erreur interne ${e.name}${codeLisible} : ${tronque}`;
+}
+
 export function reponseErreur(e: unknown): Response {
   if (e instanceof ErreurHttp) {
     return reponseJson(
@@ -33,7 +50,7 @@ export function reponseErreur(e: unknown): Response {
       e.statut,
     );
   }
-  console.error('Erreur interne', e instanceof Error ? e.name : typeof e);
+  console.error(resumeErreurInterne(e));
   return reponseJson({ code: 'interne', message: 'Erreur interne du serveur.' }, 500);
 }
 
@@ -96,11 +113,19 @@ export function cookieSession(jeton: string | null): string {
   return `${NOM_COOKIE}=${jeton ?? ''}; Path=/api; HttpOnly; Secure; SameSite=Strict; Max-Age=${age}`;
 }
 
-/** Toute méthode hors GET/HEAD exige l'en-tête personnalisé et une `Origin` identique. */
+/**
+ * Toute méthode hors GET/HEAD exige l'en-tête personnalisé, et une `Origin` identique à celle de la
+ * requête. Certains navigateurs (WebKit avec `Referrer-Policy: no-referrer`) envoient une `Origin`
+ * absente ou « null » : elle n'est alors acceptée qu'avec `Sec-Fetch-Site: same-origin`, en-tête
+ * posé par le navigateur et qu'une page ne peut pas forger. Une `Origin` présente et différente est
+ * toujours refusée.
+ */
 export function verifierAntiCsrf(req: Request): void {
   if (req.method === 'GET' || req.method === 'HEAD') return;
   const origine = req.headers.get('Origin');
-  if (req.headers.get(ENTETE_CSRF) !== '1' || origine === null || origine !== new URL(req.url).origin) {
+  const memeOrigine = origine !== null && origine === new URL(req.url).origin;
+  const origineMasquee = (origine === null || origine === 'null') && req.headers.get('Sec-Fetch-Site') === 'same-origin';
+  if (req.headers.get(ENTETE_CSRF) !== '1' || !(memeOrigine || origineMasquee)) {
     throw new ErreurHttp(403, 'csrf', 'Requête refusée.');
   }
 }

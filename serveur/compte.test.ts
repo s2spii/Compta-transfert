@@ -203,6 +203,14 @@ describe('compte et sessions', () => {
     expect((await appeler(env, 'POST', '/api/session', connexion('cle-connexion-N'))).statut).toBe(200);
   });
 
+  it('secours réussi : les échecs de connexion sont aussi effacés', async () => {
+    await creerCompte();
+    for (let i = 0; i < 3; i++) await appeler(env, 'POST', '/api/session', connexion('mauvaise'));
+    expect(await base.requete("SELECT echecs FROM tentatives WHERE cle = 'connexion'")).toEqual([{ echecs: 3 }]);
+    expect((await appeler(env, 'POST', '/api/compte/secours', secours())).statut).toBe(200);
+    expect(await base.requete('SELECT * FROM tentatives')).toEqual([]);
+  });
+
   it('secours : temporisation après 5 échecs', async () => {
     await creerCompte();
     for (let i = 0; i < 5; i++) await appeler(env, 'POST', '/api/compte/secours', secours({ codeSecours: 'FAUX' }));
