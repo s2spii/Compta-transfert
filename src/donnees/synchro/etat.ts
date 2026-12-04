@@ -3,6 +3,7 @@ import type { TableSynchro } from '@/domaine/synchro';
 import { importerCleDonnees } from '@/securite/clesSynchro';
 import { db } from '../db';
 import type { CleDonneesLocale, EtatSynchroLocal } from './types';
+import { sousVerrouSynchro } from './verrou';
 
 const ETAT_PAR_DEFAUT: EtatSynchroLocal = {
   cle: 'etat',
@@ -59,10 +60,13 @@ export function viderCacheCle(): void {
   cacheCle = null;
 }
 
+/** Oublie état, clé et révisions, sous le verrou de synchronisation (jamais au milieu d'un cycle). */
 export async function oublierSynchroLocale(): Promise<void> {
-  await db.transaction('rw', db.synchro, db.revisionsSynchro, async () => {
-    await db.synchro.clear();
-    await db.revisionsSynchro.clear();
-  });
+  await sousVerrouSynchro(() =>
+    db.transaction('rw', db.synchro, db.revisionsSynchro, async () => {
+      await db.synchro.clear();
+      await db.revisionsSynchro.clear();
+    }),
+  );
   cacheCle = null;
 }

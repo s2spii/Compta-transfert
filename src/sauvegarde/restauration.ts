@@ -18,6 +18,7 @@ import { db, TABLES } from '@/donnees/db';
 import { ErreurEtatInvalide, ErreurValidation } from '@/donnees/erreurs';
 import { lireParametres } from '@/donnees/parametres';
 import { marquerRestaurationAPropager, propagerApresRestauration, verifierPrealableRestauration } from '@/donnees/synchro/restauration';
+import { sousVerrouSynchro } from '@/donnees/synchro/verrou';
 import { resumeCompteurs } from './export';
 import {
   empreinteSha256,
@@ -82,12 +83,27 @@ export async function restaurerSauvegarde(s: SauvegardeValidee, options: Options
   const origine = options.origine ?? 'fichier';
   // Synchro active : cycle complet AVANT toute modification locale (refus sans rien toucher sinon).
   const synchroActive = await verifierPrealableRestauration();
+  // Instantané et remplacement sous le verrou de synchronisation : jamais au milieu d'un cycle (de cet
+  // onglet ou d'un autre) qui lirait des tables à moitié remplacées.
+  const resultat = await sousVerrouSynchro(() => remplacerDonnees(s, origine, synchroActive, options));
+  // Tous les appareils reviennent à cet état ; un échec réseau ici n'annule pas la restauration locale.
+  if (synchroActive) await propagerApresRestauration();
+  return resultat;
+}
+
+/** Instantané de sécurité puis remplacement en une transaction ; à n'appeler que sous le verrou de synchronisation. */
+async function remplacerDonnees(
+  s: SauvegardeValidee,
+  origine: NonNullable<OptionsRestauration['origine']>,
+  synchroActive: boolean,
+  options: OptionsRestauration,
+): Promise<ResultatRestauration> {
   const securite = options.instantaneAvant === false ? null : await creerInstantane('avant-restauration');
   const conserverPieces = s.meta.piecesJointes === 'exclues';
   // L'audit n'est jamais vidé : il est fusionné (append-only).
   const aRemplacer = TABLES_SAUVEGARDEES.filter((t) => t !== 'parametres' && t !== 'audit' && !(conserverPieces && t === 'piecesJointes'));
 
-  const resultat = await db.transaction('rw', TABLES.map((t) => db.table(t)), async () => {
+  return db.transaction('rw', TABLES.map((t) => db.table(t)), async () => {
     const compteursAvant = await compterDonneesActuelles();
     const actuels = await lireParametres();
     await Promise.all([...aRemplacer, 'parametres' as const].map((t) => db.table(t).clear()));
@@ -159,9 +175,6 @@ export async function restaurerSauvegarde(s: SauvegardeValidee, options: Options
       entreesAuditDivergentes: divergentes,
     };
   });
-  // Tous les appareils reviennent à cet état ; un échec réseau ici n'annule pas la restauration locale.
-  if (synchroActive) await propagerApresRestauration();
-  return resultat;
 }
 
 /** Lit et valide un instantané local (sans rien modifier). */

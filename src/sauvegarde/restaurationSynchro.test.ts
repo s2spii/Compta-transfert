@@ -11,6 +11,8 @@ import { lireEtatSynchro, modifierEtatSynchro, oublierSynchroLocale } from '@/do
 import { synchroniser } from '@/donnees/synchro/moteur';
 import { creerAppareils } from '@/test/appareils';
 import { creerServeurDeTest, type ServeurDeTest } from '@/test/serveurSynchro';
+import { installerVerrousSimules } from '@/test/verrous';
+import { NOM_VERROU_SYNCHRO } from '@/donnees/synchro/verrou';
 import { genererFichierSauvegarde } from './export';
 import { lireFichierSauvegarde } from './lecture';
 import { restaurerSauvegarde } from './restauration';
@@ -272,6 +274,37 @@ describe('restauration sur un appareil synchronisé', () => {
     await expect(synchroniser()).rejects.toBeInstanceOf(ErreurReseau);
     expect(pull).toBe(avant);
     expect(push).toBe(0);
+  });
+
+  it('entre onglets : la réécriture locale attend le verrou de synchronisation détenu par un autre onglet', async () => {
+    const sauvegarde = await preparer();
+    await creerOperation(saisie(3000));
+    await synchroniser();
+    const verrous = installerVerrousSimules();
+    try {
+      // Le pré-cycle détient le verrou (réception bloquée) ; l'autre onglet le demande juste après lui.
+      let libererPull!: () => void;
+      const bloque = new Promise<void>((r) => (libererPull = r));
+      definirClientApi({ ...clients.A!, pull: async (...a) => (await bloque, clients.A!.pull(...a)) });
+      const restauration = restaurerSauvegarde(sauvegarde);
+      await vi.waitFor(() => expect(verrous.detenus()).toEqual([NOM_VERROU_SYNCHRO]));
+      const autreOnglet = verrous.detenir(NOM_VERROU_SYNCHRO);
+      const instantanes = await db.instantanes.count();
+      libererPull();
+      const libererAutre = await autreOnglet;
+      await new Promise((r) => setTimeout(r, 150));
+      // Pré-cycle terminé, mais la réécriture attend l'autre onglet : rien n'est encore remplacé.
+      expect(await montants()).toEqual([1000, 2000, 3000]);
+      expect(await db.instantanes.count()).toBe(instantanes);
+      libererAutre();
+      definirClientApi(clients.A!);
+      await restauration;
+      expect(await montants()).toEqual([1000, 2000]);
+      expect(await lireEtatSynchro()).toMatchObject({ generation: 2, restaurationAPropager: false });
+      expect(verrous.detenus()).toEqual([]);
+    } finally {
+      verrous.retirer();
+    }
   });
 
   it('sans synchronisation active : comportement inchangé', async () => {

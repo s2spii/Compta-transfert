@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installerVerrousSimules } from '@/test/verrous';
 import { db, viderBase } from '../db';
 import { ErreurReseau } from './client';
 import { lireEtatSynchro, modifierEtatSynchro } from './etat';
@@ -9,7 +10,9 @@ import {
   demanderSynchro,
   demanderSynchroApresCompte,
   demarrerSynchroAutomatique,
+  type ExecutionSynchro,
 } from './planificateur';
+import { NOM_VERROU_SYNCHRO, sousVerrouSynchro } from './verrou';
 
 let arreter: (() => void) | null = null;
 
@@ -80,26 +83,13 @@ describe('planificateur', () => {
   });
 
   it('deux demandes simultanées (deux onglets simulés) → un seul cycle', async () => {
-    const detenus = new Set<string>();
-    Object.defineProperty(navigator, 'locks', {
-      configurable: true,
-      value: {
-        request: async (nom: string, _o: unknown, rappel: (v: unknown) => Promise<unknown>) => {
-          if (detenus.has(nom)) return rappel(null);
-          detenus.add(nom);
-          try {
-            return await rappel({ name: nom });
-          } finally {
-            detenus.delete(nom);
-          }
-        },
-      },
-    });
+    installerVerrousSimules();
     // Second « onglet » : copie indépendante du module (drapeau en mémoire distinct).
     vi.resetModules();
     const autre = await import('./planificateur');
     let fin!: () => void;
-    const cycle = vi.fn(() => new Promise<void>((r) => (fin = r)));
+    // Comme le vrai cycle (`synchroniser`), il détient le verrou de synchronisation pendant qu'il s'exécute.
+    const cycle = vi.fn(() => sousVerrouSynchro(() => new Promise<void>((r) => (fin = r))));
     arreter = demarrerSynchroAutomatique({ synchroniser: cycle });
     await ecouler();
     expect(cycle).toHaveBeenCalledTimes(1);
@@ -110,6 +100,37 @@ describe('planificateur', () => {
     fin();
     await ecouler();
     arreter2();
+  });
+
+  it('le vrai cycle prend le verrou dans synchroniser() : aucun interblocage avec le planificateur', async () => {
+    const verrous = installerVerrousSimules();
+    const evenements: ExecutionSynchro[] = [];
+    const desabonner = abonnerExecution((e) => evenements.push({ ...e }));
+    // Cycle réel : sans clé de données, il échoue aussitôt, mais passe par le verrou.
+    arreter = demarrerSynchroAutomatique();
+    await ecouler();
+    expect(await demanderSynchro()).toBeNull();
+    desabonner();
+    expect(evenements.at(-1)).toMatchObject({ enCours: false });
+    expect(evenements.some((e) => e.erreur?.includes('Clé de données absente') === true)).toBe(true);
+    expect(verrous.detenus()).toEqual([]);
+  });
+
+  it('autre onglet en plein cycle : un déclencheur automatique s’abstient, « Synchroniser maintenant » attend son tour', async () => {
+    const verrous = installerVerrousSimules();
+    const liberer = await verrous.detenir(NOM_VERROU_SYNCHRO);
+    const cycle = vi.fn(() => Promise.resolve());
+    arreter = demarrerSynchroAutomatique({ synchroniser: cycle });
+    await ecouler();
+    expect(cycle).not.toHaveBeenCalled();
+    let fini = false;
+    void demanderSynchro().then(() => (fini = true));
+    await ecouler();
+    expect(fini).toBe(false);
+    liberer();
+    await ecouler();
+    expect(fini).toBe(true);
+    expect(verrous.detenus()).toEqual([]);
   });
 
   it('dans un même onglet, deux déclencheurs simultanés → un seul cycle, puis un seul rattrapage', async () => {

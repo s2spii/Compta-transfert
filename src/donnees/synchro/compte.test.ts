@@ -5,6 +5,7 @@ import type { SaisieOperation } from '@/domaine/schemas';
 import { LONGUEUR_MIN_MOT_DE_PASSE_SYNCHRO } from '@/domaine/synchro';
 import { creerAppareils } from '@/test/appareils';
 import { creerServeurDeTest, type ServeurDeTest } from '@/test/serveurSynchro';
+import { installerVerrousSimules, type VerrousSimules } from '@/test/verrous';
 import { db, viderBase } from '../db';
 import { ErreurMetier, ErreurValidation } from '../erreurs';
 import { ajouterPieceJointe } from '../piecesJointes';
@@ -24,6 +25,7 @@ import {
 import { lireCleDonneesBrute, lireEtatSynchro, modifierEtatSynchro, oublierSynchroLocale } from './etat';
 import { synchroniser } from './moteur';
 import { abonnerExecution, type ExecutionSynchro } from './planificateur';
+import { NOM_VERROU_SYNCHRO } from './verrou';
 
 const OPT = { iterations: 1000, iterationsMin: 1000 };
 const MDP = 'mot de passe de test';
@@ -457,6 +459,76 @@ describe('parcours du compte', () => {
     // Rien n'a été activé : aucun cycle ne peut envoyer l'ancienne suppression.
     expect((await lireEtatSynchro()).actif).toBe(false);
     expect(await lireCleDonneesBrute()).toBeNull();
+  });
+
+  describe('exclusion avec un cycle en cours (verrou de synchronisation)', () => {
+    let verrous: VerrousSimules | null = null;
+    afterEach(() => {
+      verrous?.retirer();
+      verrous = null;
+    });
+    const patienter = () => new Promise((r) => setTimeout(r, 150));
+
+    /** A et B synchronisés sur [1000]. */
+    async function preparerB() {
+      await sur('A');
+      await creerOperation(saisie({ montantCentimes: 1000 }));
+      await creerSurA2();
+      await sur('B');
+      await connecter(MDP, 'B');
+      expect(await montants()).toEqual([1000]);
+    }
+
+    it('dans l’onglet : une réécriture de raccordement ne s’intercale pas dans un cycle en cours', async () => {
+      await preparerB();
+      const { client, liberer } = pullBloque(clients.B!);
+      definirClientApi(client);
+      const cycle = synchroniser();
+      let choix!: ReturnType<typeof choisirRaccordement>;
+      try {
+        await new Promise((r) => setTimeout(r, 20)); // cycle bloqué dans la réception
+        // Ce qu'écrirait le cycle d'un autre onglet après une restauration faite ailleurs.
+        await modifierEtatSynchro({ raccordement: 'generation' });
+        const instantanes = await db.instantanes.count();
+        choix = choisirRaccordement('remplacer');
+        await patienter();
+        expect(await montants()).toEqual([1000]);
+        expect(await db.instantanes.count()).toBe(instantanes);
+        expect((await lireEtatSynchro()).raccordement).toBe('generation');
+      } finally {
+        liberer();
+      }
+      definirClientApi(clients.B!);
+      await cycle;
+      await (await choix).synchro;
+      expect(await lireEtatSynchro()).toMatchObject({ raccordement: 'fait', derniereErreur: null });
+      expect(await montants()).toEqual([1000]);
+    });
+
+    it('entre onglets : raccordement et synchronisation attendent le verrou détenu par un autre onglet', async () => {
+      await preparerB();
+      await modifierEtatSynchro({ raccordement: 'generation' });
+      verrous = installerVerrousSimules();
+      const liberer = await verrous.detenir(NOM_VERROU_SYNCHRO);
+      const instantanes = await db.instantanes.count();
+      const choix = choisirRaccordement('remplacer');
+      await patienter();
+      expect(await montants()).toEqual([1000]);
+      expect(await db.instantanes.count()).toBe(instantanes);
+      liberer();
+      await (await choix).synchro;
+      expect(await lireEtatSynchro()).toMatchObject({ raccordement: 'fait' });
+      expect(await montants()).toEqual([1000]);
+
+      const libererEncore = await verrous.detenir(NOM_VERROU_SYNCHRO);
+      let fini = false;
+      const cycle = synchroniser().then(() => (fini = true));
+      await patienter();
+      expect(fini).toBe(false);
+      libererEncore();
+      await cycle;
+      expect(verrous.detenus()).toEqual([]);
+    });
   });
 
   describe('raccordement après une restauration ailleurs (génération)', () => {

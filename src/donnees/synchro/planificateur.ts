@@ -1,16 +1,21 @@
 /**
  * Planificateur de la synchronisation automatique (déclencheurs, anti-rebond, un seul cycle à la
  * fois) et état d'exécution observable. Aucune dépendance à l'interface (`@/ui`, `@/pages`).
+ *
+ * L'exclusion entre onglets est assurée par `synchroniser()` lui-même (verrou attendu, voir
+ * `verrou.ts`). Le planificateur ne détient jamais ce verrou (il s'attendrait lui-même) : il garde
+ * son drapeau « un cycle à la fois » dans l'onglet et, pour un déclencheur automatique, sonde le
+ * verrou pour s'abstenir pendant le cycle d'un autre onglet.
  */
 import Dexie from 'dexie';
 import { db } from '../db';
 import { ErreurReseau } from './client';
 import { lireEtatSynchro, modifierEtatSynchro } from './etat';
 import { synchroniser, type ResultatSynchro } from './moteur';
+import { verrouSynchroLibre } from './verrou';
 
 export const DELAI_ANTI_REBOND_MS = 3_000;
 export const INTERVALLE_SYNCHRO_MS = 5 * 60_000;
-const NOM_VERROU = 'compta-transfert-synchro';
 
 export interface ExecutionSynchro {
   enCours: boolean;
@@ -43,16 +48,6 @@ export function abonnerExecution(rappel: (e: ExecutionSynchro) => void): () => v
 
 const horsLigne = () => typeof navigator !== 'undefined' && navigator.onLine === false;
 
-async function dansVerrou<T>(travail: () => Promise<T>): Promise<T | null> {
-  const verrous = typeof navigator !== 'undefined' ? navigator.locks : undefined;
-  if (!verrous) return travail();
-  let resultat: T | null = null;
-  await verrous.request(NOM_VERROU, { ifAvailable: true }, async (verrou) => {
-    if (verrou) resultat = await travail();
-  });
-  return resultat;
-}
-
 /**
  * Un cycle, si les conditions sont réunies ; `null` sinon. Ne lève jamais : l'erreur est
  * enregistrée dans l'état observable.
@@ -76,20 +71,20 @@ async function executerCycle(automatique: boolean, fonction: () => Promise<unkno
     if (!etat.actif || etat.raccordement !== 'fait') return null;
     // Session expirée : on ne harcèle pas le serveur ; seule la demande manuelle réessaie.
     if (automatique && etat.derniereErreur === 'non_connecte') return null;
-    const resultat = await dansVerrou(async () => {
-      publier({ enCours: true, recus: 0, envoyes: 0 });
-      try {
-        const r = await fonction();
-        publier({ erreur: null });
-        return r;
-      } catch (erreur) {
-        publier({ erreur: erreur instanceof Error ? erreur.message : 'Échec de la synchronisation.' });
-        return null;
-      } finally {
-        publier({ enCours: false });
-      }
-    });
-    return resultat;
+    // Un autre onglet synchronise déjà la même base : un déclencheur automatique s'abstient ; une
+    // demande explicite attend son tour (le verrou est pris et attendu par `synchroniser()`).
+    if (automatique && !(await verrouSynchroLibre())) return null;
+    publier({ enCours: true, recus: 0, envoyes: 0 });
+    try {
+      const r = await fonction();
+      publier({ erreur: null });
+      return r;
+    } catch (erreur) {
+      publier({ erreur: erreur instanceof Error ? erreur.message : 'Échec de la synchronisation.' });
+      return null;
+    } finally {
+      publier({ enCours: false });
+    }
   } catch (erreur) {
     publier({ erreur: erreur instanceof Error ? erreur.message : 'Échec de la synchronisation.' });
     return null;

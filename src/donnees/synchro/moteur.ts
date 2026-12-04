@@ -37,6 +37,7 @@ import { cleRevision, lireCleDonnees, lireEtatSynchro, modifierEtatSynchro } fro
 import { envoyerContenuPiece } from './pieces';
 import { propagerRestaurationEnAttente } from './propagationRestauration';
 import { ErreurDonneeDistante, lireLocal } from './serialisation';
+import { sousVerrouSynchro } from './verrou';
 
 export interface ResultatSynchro {
   recus: number;
@@ -374,14 +375,11 @@ async function executerCycle(options: OptionsSynchro): Promise<ResultatSynchro> 
   return { ...c.compteurs, termineLe };
 }
 
-let file: Promise<unknown> = Promise.resolve();
-
 /**
- * Lance un cycle de synchronisation. Dans un même onglet, les cycles s'exécutent l'un après l'autre
- * (un appel pendant un cycle attend sa fin) ; entre onglets, le planificateur s'en charge.
+ * Lance un cycle de synchronisation, sous le verrou de synchronisation (`verrou.ts`) : un seul cycle
+ * à la fois dans l'onglet et entre onglets, jamais pendant une réécriture en masse (raccordement,
+ * restauration). Un appel pendant un cycle attend sa fin. Ne jamais l'appeler sous ce verrou.
  */
 export function synchroniser(options: OptionsSynchro = {}): Promise<ResultatSynchro> {
-  const cycle = file.then(() => executerCycle(options));
-  file = cycle.catch(() => undefined);
-  return cycle;
+  return sousVerrouSynchro(() => executerCycle(options));
 }

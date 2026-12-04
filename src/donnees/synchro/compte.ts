@@ -42,6 +42,7 @@ import { clientApi, ErreurApi, ErreurReseau } from './client';
 import { enregistrerCleDonnees, lireCleDonneesBrute, lireEtatSynchro, modifierEtatSynchro, oublierSynchroLocale } from './etat';
 import { demanderSynchroApresCompte } from './planificateur';
 import { remplirOutboxAudit, remplirOutboxComplete } from './serialisation';
+import { sousVerrouSynchro } from './verrou';
 
 /** Plancher d'itérations PBKDF2 accepté pour un compte (spec : ≥ 310 000). */
 export const ITERATIONS_MIN_SERVEUR = 310_000;
@@ -108,19 +109,22 @@ async function nouvellesCles(motDePasse: string, options: OptionsCompte) {
  * Active la synchronisation en repartant de zéro côté local (curseur 0, aucune révision : la
  * génération et le curseur du serveur ont pu changer), clé de données comprise. Une seule
  * transaction : `preparer` (purge d'outbox) y passe AVANT que l'activation soit visible, donc avant
- * qu'un cycle puisse démarrer, et un échec n'active rien.
+ * qu'un cycle puisse démarrer, et un échec n'active rien. Sous le verrou de synchronisation : jamais
+ * au milieu d'un cycle d'un autre onglet (l'ancien curseur serait réécrit par-dessus).
  */
 async function activerSuivi(
   cle: Uint8Array<ArrayBuffer>,
   modifs: { generation: number; appareilId: string; raccordement: 'fait' | 'premier'; compteCreeLe: string | null; derniereErreur?: string | null },
   preparer?: () => Promise<unknown>,
 ): Promise<void> {
-  await db.transaction('rw', [db.synchro, db.revisionsSynchro, db.outbox], async () => {
-    await preparer?.();
-    await enregistrerCleDonnees(cle);
-    await db.revisionsSynchro.clear();
-    await modifierEtatSynchro({ actif: true, curseur: 0, derniereErreur: null, ignores: 0, derniereSynchroLe: null, restaurationAPropager: false, restaurationId: null, ...modifs });
-  });
+  await sousVerrouSynchro(() =>
+    db.transaction('rw', [db.synchro, db.revisionsSynchro, db.outbox], async () => {
+      await preparer?.();
+      await enregistrerCleDonnees(cle);
+      await db.revisionsSynchro.clear();
+      await modifierEtatSynchro({ actif: true, curseur: 0, derniereErreur: null, ignores: 0, derniereSynchroLe: null, restaurationAPropager: false, restaurationId: null, ...modifs });
+    }),
+  );
 }
 
 export async function aDesDonneesMetier(): Promise<boolean> {
@@ -224,13 +228,25 @@ export async function connecterAppareil(
 const TABLES_VIDEES = TABLES_METIER_SYNCHRO.filter((t) => t !== 'piecesJointes');
 const TABLES_DEXIE_VIDEES = () => TABLES_VIDEES.map((t) => db.table(t));
 
-/** Applique le choix de raccordement puis confie la synchronisation au planificateur (sans l'attendre). */
+/**
+ * Applique le choix de raccordement puis confie la synchronisation au planificateur (sans l'attendre).
+ * La réécriture se fait sous le verrou de synchronisation : elle ne s'intercale jamais dans un cycle
+ * (de cet onglet ou d'un autre), qui lirait des tables à moitié vidées et enverrait des pierres
+ * tombales à la place des données du compte.
+ */
 export async function choisirRaccordement(choix: 'fusionner' | 'remplacer'): Promise<{ synchro: Promise<void> }> {
+  await sousVerrouSynchro(() => appliquerRaccordement(choix));
+  await tracer(`Raccordement de l'appareil : ${choix === 'fusionner' ? 'fusion' : 'remplacement'}.`, { choix });
+  return { synchro: demanderSynchroApresCompte() };
+}
+
+/** Réécriture locale d'un raccordement ; à n'appeler que sous le verrou de synchronisation. */
+async function appliquerRaccordement(choix: 'fusionner' | 'remplacer'): Promise<void> {
+  // Lu sous le verrou : un cycle d'un autre onglet a pu changer le raccordement entre-temps.
   const etat = await lireEtatSynchro();
   if (etat.raccordement === 'fait') {
     throw new ErreurMetier('etat_invalide', "Aucun raccordement n'est en attente pour cet appareil.");
   }
-  const libelle = choix === 'fusionner' ? 'fusion' : 'remplacement';
 
   if (etat.raccordement === 'premier') {
     if (choix === 'fusionner') {
@@ -268,8 +284,6 @@ export async function choisirRaccordement(choix: 'fusionner' | 'remplacer'): Pro
   }
 
   await modifierEtatSynchro({ raccordement: 'fait', restaurationAPropager: false, restaurationId: null });
-  await tracer(`Raccordement de l'appareil : ${libelle}.`, { choix });
-  return { synchro: demanderSynchroApresCompte() };
 }
 
 export async function deconnecterAppareil(): Promise<void> {
