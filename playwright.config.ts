@@ -16,6 +16,7 @@ const PORT = 4173;
 export default defineConfig({
   testDir: './e2e',
   testMatch: '**/*.spec.ts',
+  testIgnore: '**/synchro.spec.ts', // propre à playwright.synchro.config.ts
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: 0,

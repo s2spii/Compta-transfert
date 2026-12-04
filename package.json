@@ -19,6 +19,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.serveur.json",
     "lint": "eslint .",
     "e2e": "playwright test",
+    "e2e:synchro": "playwright test -c playwright.synchro.config.ts",
     "perf": "playwright test -c playwright.perf.config.ts",
     "verifier:serveur": "esbuild netlify/functions/api.mts --bundle --platform=node --format=esm --log-level=warning --external:@netlify/functions --outfile=node_modules/.cache/serveur-verif/api.mjs",
     "verifier": "npm run typecheck && npm run lint && npm run test && npm run verifier:serveur && npm run build"
