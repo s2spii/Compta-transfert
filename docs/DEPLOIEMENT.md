@@ -212,7 +212,7 @@ curl -sI https://MON-SITE.netlify.app/ | grep -iE "content-security|x-frame|nosn
 ```
 
 - **Routage `/api/*` et règle `_redirects` (à vérifier à chaque nouveau site)** : `public/_redirects` contient `/* /index.html 200`. Les fonctions Netlify configurées par `path` ont normalement priorité sur cette réécriture, mais cela n'a pas pu être vérifié hors d'un vrai déploiement. Si `curl …/api/sante` renvoie le HTML de l'application (page `<!doctype html>`) au lieu de `{"ok":true}`, la règle masque l'API : ajouter **avant** la règle générale, dans `public/_redirects`, `/api/*  /.netlify/functions/api  200`, puis redéployer.
-- `/api/compte` renvoyant `503` : `DATABASE_URL` manquante ou mal copiée ; `500` : consulter les journaux de la fonction (Netlify › Logs › Functions : ils ne contiennent jamais de secret ni de donnée).
+- `/api/compte` renvoyant `503` : `DATABASE_URL` manquante ou mal copiée ; `500` : consulter les journaux de la fonction (Netlify › Logs › Functions) : une ligne `Erreur interne <nom> [<code SQLSTATE>] : <message>` (message tronqué à 200 caractères, chaîne de connexion masquée ; jamais de secret, de cookie ni de donnée).
 - Dans le navigateur : créer le compte (Paramètres › Synchronisation) avec le code d'inscription, noter le code de secours, puis connecter un second navigateur ou appareil et vérifier qu'une opération saisie sur l'un apparaît sur l'autre.
 - Une fois le compte créé, `/api/compte` répond `{"existe":true,…}` et toute nouvelle création est refusée : le code d'inscription ne sert plus (le retirer des variables est possible ; il faudra en définir un de nouveau pour recréer le compte après une remise à zéro).
 
